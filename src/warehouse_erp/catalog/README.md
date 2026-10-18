@@ -198,3 +198,15 @@ Units now expose independent `display_decimal_places` (0–9), editable without 
 `precision`, conversion results or stored quantities. Migration preserves the previous precision
 as the initial display precision. Products also support nullable `default_vat_rate_id`;
 selected rates must exist and be active in the configuration VAT directory.
+
+Category lists return `{ items, total }` with bounded `limit`/`offset`, `q` (code/name), `active`, `root_only` and direct-child `parent_id` filters. `exclude_subtree_id` excludes a category and all descendants for parent selection, including paths through archived categories. Totals use exactly the same filters as rows. `PATCH` permits explicit null to clear parent or description; omitted fields are preserved. Codes are immutable. Existing archived parents can be retained, while new parent assignments require an active parent and cycle validation.
+
+Category list items include a `parent` summary (`id`, `code`, `name`, `active`), or null for roots. Parent summaries are loaded in one bounded batch for the current page, including archived parents and parents outside the current search/page. Single-record and write contracts remain unchanged.
+
+For direct-child lists (`parent_id`), the page includes `ancestors` ordered from the root through the opened category. The path is independent of row search, status and pagination, includes archived ancestors, and is resolved by one recursive query. Invalid opened category ids return 404.
+
+Units list returns `{ items, total }` with code/name/symbol/classifier search (`q`), `active`, `dimension`, and `root_only` filters. Each row includes a `base_unit` summary or null; summaries are fetched in one batch, including archived bases. Both count and list apply identical filters. Create/update payloads reject unknown fields so immutable code and conversion fields cannot be changed through PATCH.
+
+## Product directory pages
+
+`GET /catalog/products` returns `{items, total}` with matching filters/counts, stable name/id ordering, code/name search and exact active-barcode lookup, and category/unit summaries loaded in batches. Package-set lists accept bounded code/name search without changing their array response. Product measurement lists include unit summaries. Product and storage-unit codes remain immutable; product metadata, typed expiry policy, barcode and measurement writes use existing catalog permissions and validation.

@@ -29,6 +29,7 @@ class UpdateCategory:
     parent_id: UUID | None = None
     parent_id_set: bool = False
     description: str | None = None
+    description_set: bool = False
     active: bool | None = None
 
 
@@ -158,4 +159,7 @@ class CreateProductBarcode:
 
 @dataclass(frozen=True, slots=True)
 class UpdateProductBarcode:
-    active: bool
+    active: bool | None = None
+    value: str | None = None
+    package_id: UUID | None = None
+    package_id_set: bool = False

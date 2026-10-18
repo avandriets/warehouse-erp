@@ -43,7 +43,7 @@ class ConfigurationService:
     def create(self, kind: str, values: dict, actor_id: UUID) -> Record:
         self.uow.records.lock()
         item = self.prepare_create(kind, values, actor_id)
-        self.uow.records.save(kind, item, None)
+        self.uow.records.add(kind, item)
         self.uow.records.audit(kind, None, item, actor_id)
         self.uow.commit()
         return item
@@ -56,18 +56,16 @@ class ConfigurationService:
         self._validate(kind, item, None)
         return item
 
-    def update(
-        self, kind: str, item_id: UUID, changes: dict, expected_version: int, actor_id: UUID
-    ) -> Record:
+    def update(self, kind: str, item_id: UUID, changes: dict, actor_id: UUID) -> Record:
         self.uow.records.lock()
-        before, item = self.prepare_update(kind, item_id, changes, expected_version, actor_id)
-        self.uow.records.save(kind, item, expected_version)
+        before, item = self.prepare_update(kind, item_id, changes, actor_id)
+        self.uow.records.save(kind, item)
         self.uow.records.audit(kind, before, item, actor_id)
         self.uow.commit()
         return item
 
     def prepare_update(
-        self, kind: str, item_id: UUID, changes: dict, expected_version: int, actor_id: UUID
+        self, kind: str, item_id: UUID, changes: dict, actor_id: UUID
     ) -> tuple[Record, Record]:
         if set(changes) & {
             "id",
@@ -82,8 +80,6 @@ class ConfigurationService:
         }:
             raise ValidationError("Record identity and audit fields are immutable")
         before = self.get(kind, item_id)
-        if before.version != expected_version:
-            raise ConflictError("Configuration version does not match")
         item = replace(
             before, **changes, version=before.version + 1, updated_at=now(), updated_by=actor_id
         )
@@ -112,15 +108,8 @@ class ConfigurationService:
                     if "definition_id" in values:
                         if values.pop("definition_id") != before.definition_id:
                             raise ValidationError("Import cannot change analytic definition")
-                    expected = row.get("expected_version")
-                    if expected is None:
-                        expected = row.get("source_version")
-                    if expected is None:
-                        raise ConflictError("Updating imports requires expected_version")
-                    before, item = self.prepare_update(kind, item_id, values, expected, actor_id)
+                    before, item = self.prepare_update(kind, item_id, values, actor_id)
                 else:
-                    if row.get("expected_version") is not None:
-                        raise ConflictError("Record for imported version does not exist")
                     if item_id is not None:
                         values["id"] = item_id
                     item = self.prepare_create(kind, values, actor_id)
@@ -144,7 +133,10 @@ class ConfigurationService:
         applied = not dry_run and not errors
         if applied:
             for before, item in prepared:
-                self.uow.records.save(kind, item, before.version if before else None)
+                if before is None:
+                    self.uow.records.add(kind, item)
+                else:
+                    self.uow.records.save(kind, item)
                 self.uow.records.audit(kind, before, item, actor_id)
             self.uow.commit()
         return {
@@ -162,13 +154,12 @@ class ConfigurationService:
         return [self.get("numbering", settings_id(f"numbering/{t.value}")) for t in DocumentType]
 
     def update_numbering(
-        self, document_type: DocumentType, changes: dict, expected_version: int, actor_id: UUID
+        self, document_type: DocumentType, changes: dict, actor_id: UUID
     ) -> Record:
         return self.update(
             "numbering",
             settings_id(f"numbering/{document_type.value}"),
             changes,
-            expected_version,
             actor_id,
         )
 

@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -67,19 +67,44 @@ class SqlAlchemyWarehouseRepository:
         model = self.session.scalar(select(WarehouseModel).where(WarehouseModel.code == code))
         return _warehouse(model) if model else None
 
-    def list(
-        self, *, active: bool | None, allowed_ids: frozenset[UUID] | None, limit: int, offset: int
-    ) -> list[Warehouse]:
-        if allowed_ids is not None and not allowed_ids:
-            return []
-        statement = select(WarehouseModel).order_by(WarehouseModel.name, WarehouseModel.id)
+    def _filtered_query(
+        self, *, active: bool | None, allowed_ids: frozenset[UUID] | None, q: str | None
+    ):
+        statement = select(WarehouseModel)
         if active is not None:
             statement = statement.where(WarehouseModel.active == active)
         if allowed_ids is not None:
-            statement = statement.where(WarehouseModel.id.in_(str(item) for item in allowed_ids))
+            statement = statement.where(WarehouseModel.id.in_([str(item) for item in allowed_ids]))
+        if q and q.strip():
+            statement = statement.where(
+                or_(
+                    WarehouseModel.code.contains(q.strip(), autoescape=True),
+                    WarehouseModel.name.contains(q.strip(), autoescape=True),
+                )
+            )
+        return statement
+
+    def list(
+        self,
+        *,
+        active: bool | None,
+        allowed_ids: frozenset[UUID] | None,
+        limit: int,
+        offset: int,
+        q: str | None = None,
+    ) -> list[Warehouse]:
+        statement = self._filtered_query(active=active, allowed_ids=allowed_ids, q=q).order_by(
+            WarehouseModel.name, WarehouseModel.id
+        )
         return [
             _warehouse(row) for row in self.session.scalars(statement.offset(offset).limit(limit))
         ]
+
+    def count(
+        self, *, active: bool | None, allowed_ids: frozenset[UUID] | None, q: str | None
+    ) -> int:
+        statement = self._filtered_query(active=active, allowed_ids=allowed_ids, q=q)
+        return self.session.scalar(select(func.count()).select_from(statement.subquery())) or 0
 
     @staticmethod
     def _model(item: Warehouse) -> WarehouseModel:

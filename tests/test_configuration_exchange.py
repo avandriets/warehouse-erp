@@ -19,7 +19,7 @@ def test_import_preview_is_atomic_and_preserves_identity(client):
     assert preview.json()["applied"] is False
     assert preview.json()["records"][0]["record"]["symbol"] == "€"
     assert preview.json()["records"][0]["before"] is None
-    assert client.get("/api/reference-data/currencies").json() == []
+    assert client.get("/api/reference-data/currencies").json() == {"items": [], "total": 0}
     applied = client.post(path, json={**body, "dry_run": False})
     assert applied.status_code == 200, applied.text
     assert applied.json()["applied"] is True
@@ -31,9 +31,9 @@ def test_import_preview_is_atomic_and_preserves_identity(client):
     update = client.post(path, json={"dry_run": False, "rows": [edited]})
     assert update.status_code == 200, update.text
     assert update.json()["applied"] is True
-    stale = client.post(path, json={"dry_run": False, "rows": [edited]})
-    assert stale.json()["valid"] is False
-    assert stale.json()["errors"][0]["row"] == 1
+    repeated = client.post(path, json={"dry_run": False, "rows": [edited]})
+    assert repeated.json()["valid"] is True
+    assert repeated.json()["applied"] is True
     invalid = client.post(
         path,
         json={
@@ -45,7 +45,9 @@ def test_import_preview_is_atomic_and_preserves_identity(client):
         },
     )
     assert invalid.json()["applied"] is False
-    assert [v["code"] for v in client.get("/api/reference-data/currencies").json()] == ["EUR"]
+    assert [v["code"] for v in client.get("/api/reference-data/currencies").json()["items"]] == [
+        "EUR"
+    ]
     bad_field = client.post(
         path, json={"rows": [{"code": "JPY", "name": "Yen", "symbol": "¥", "unexpected": True}]}
     )
@@ -98,7 +100,7 @@ def test_counterparty_duplicate_warning_and_external_mapping_uniqueness(client):
     assert client.get(path + "/" + first["id"] + "/external-identifiers").json() == [mapping]
     exported = client.get(path + "/export").json()
     assert exported["external_identifiers"] == [{"record_id": first["id"], **mapping}]
-    assert len(client.get(path, params={"q": "TAX123"}).json()) == 2
+    assert client.get(path, params={"q": "TAX123"}).json()["total"] == 2
 
 
 def test_configuration_upgrade_preserves_existing_warehouse_and_unit(

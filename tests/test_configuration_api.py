@@ -36,41 +36,35 @@ def test_directory_round_trip_version_search_and_audit(client, directory, payloa
     assert client.get(path + "/" + item["id"]).json() == item
     assert client.post(path, json=payload).status_code == 409
     result = client.get(path, params={"q": payload["name"], "limit": 1}).json()
-    if directory in {"adjustment-reasons", "price-types", "currencies"}:
+    if directory in {
+        "adjustment-reasons",
+        "price-types",
+        "currencies",
+        "vat-rates",
+        "counterparties",
+    }:
         assert result == {"items": [item], "total": 1}
     else:
         assert len(result) == 1
-    renamed = client.patch(path + "/" + item["id"], json={"name": "Updated", "expected_version": 1})
+    renamed = client.patch(path + "/" + item["id"], json={"name": "Updated"})
     assert renamed.status_code == 200, renamed.text
     assert renamed.json()["version"] == 2
     assert (
-        client.patch(
-            path + "/" + item["id"], json={"name": "Lost update", "expected_version": 1}
-        ).status_code
-        == 409
+        client.patch(path + "/" + item["id"], json={"name": "Last saved name"}).status_code == 200
     )
-    assert (
-        client.patch(
-            path + "/" + item["id"], json={"code": "CHANGED", "expected_version": 2}
-        ).status_code
-        == 422
-    )
-    assert (
-        client.patch(
-            path + "/" + item["id"], json={"name": None, "expected_version": 2}
-        ).status_code
-        == 422
-    )
-    archived = client.patch(path + "/" + item["id"], json={"active": False, "expected_version": 2})
+    assert client.patch(path + "/" + item["id"], json={"code": "CHANGED"}).status_code == 422
+    assert client.patch(path + "/" + item["id"], json={"name": None}).status_code == 422
+    archived = client.patch(path + "/" + item["id"], json={"active": False})
     assert archived.status_code == 200
     expected = (
         {"items": [], "total": 0}
-        if directory in {"adjustment-reasons", "price-types", "currencies"}
+        if directory
+        in {"adjustment-reasons", "price-types", "currencies", "vat-rates", "counterparties"}
         else []
     )
     assert client.get(path, params={"active": True}).json() == expected
     history = client.get(path + "/" + item["id"] + "/history").json()
-    assert len(history) == 3
+    assert len(history) == 4
     assert any(
         h["before"] and h["before"]["name"] == payload["name"] and h["after"]["name"] == "Updated"
         for h in history
@@ -107,18 +101,16 @@ def test_analytic_value_scope_types_and_definition_changes(client):
     assert (
         client.patch(
             "/api/reference-data/storage-analytics/" + definition["id"],
-            json={"expected_version": 1, "value_type": "INTEGER", "options": []},
+            json={"value_type": "INTEGER", "options": []},
         ).status_code
         == 409
     )
 
 
 def test_enterprise_and_accounting_settings_persist_and_validate_references(client):
-    profile = client.get("/api/settings/enterprise").json()
     saved = client.patch(
         "/api/settings/enterprise",
         json={
-            "expected_version": profile["version"],
             "legal_name": "Example SL",
             "tax_identifier": "EX123",
             "tax_identifier_label": "NIF",
@@ -139,7 +131,6 @@ def test_enterprise_and_accounting_settings_persist_and_validate_references(clie
     saved = client.patch(
         "/api/settings/accounting",
         json={
-            "expected_version": accounting["version"],
             "currency_id": currency["id"],
             "vat_enabled": True,
             "default_vat_rate_id": vat["id"],
@@ -150,22 +141,20 @@ def test_enterprise_and_accounting_settings_persist_and_validate_references(clie
     assert saved.status_code == 200, saved.text
     assert client.get("/api/settings/accounting").json() == saved.json()
     assert (
-        client.patch(
-            "/api/settings/accounting", json={"expected_version": 2, "currency_id": str(uuid4())}
-        ).status_code
+        client.patch("/api/settings/accounting", json={"currency_id": str(uuid4())}).status_code
         == 404
     )
     assert (
         client.patch(
             "/api/settings/accounting",
-            json={"expected_version": 2, "accounting_timezone": "Invalid/Zone"},
+            json={"accounting_timezone": "Invalid/Zone"},
         ).status_code
         == 422
     )
     assert (
         client.patch(
             "/api/reference-data/currencies/" + currency["id"],
-            json={"expected_version": 1, "active": False},
+            json={"active": False},
         ).status_code
         == 409
     )
@@ -176,15 +165,13 @@ def test_numbering_has_all_fixed_document_types_and_versioned_rules(client):
     assert len(rules) == 9
     updated = client.patch(
         "/api/settings/document-numbering/GOODS_RECEIPT",
-        json={"expected_version": 1, "prefix": "GR-", "numeric_width": 8, "reset_annually": False},
+        json={"prefix": "GR-", "numeric_width": 8, "reset_annually": False},
     )
     assert updated.status_code == 200, updated.text
     rules = client.get("/api/settings/document-numbering").json()
     assert next(r for r in rules if r["document_type"] == "GOODS_RECEIPT")["prefix"] == "GR-"
     assert (
-        client.patch(
-            "/api/settings/document-numbering/CUSTOM", json={"expected_version": 1, "prefix": "X"}
-        ).status_code
+        client.patch("/api/settings/document-numbering/CUSTOM", json={"prefix": "X"}).status_code
         == 422
     )
 
@@ -195,29 +182,19 @@ def test_cost_accounting_and_negative_stock_configuration_are_mutually_exclusive
     assert (
         client.patch(
             "/api/settings/accounting",
-            json={"expected_version": 1, "cost_accounting_enabled": True},
+            json={"cost_accounting_enabled": True},
         ).status_code
         == 409
     )
-    assert (
-        client.put(
-            path, json={"scope_type": "GLOBAL", "value": False, "expected_version": 1}
-        ).status_code
-        == 200
-    )
+    assert client.put(path, json={"scope_type": "GLOBAL", "value": False}).status_code == 200
     assert (
         client.patch(
             "/api/settings/accounting",
-            json={"expected_version": 1, "cost_accounting_enabled": True},
+            json={"cost_accounting_enabled": True},
         ).status_code
         == 200
     )
-    assert (
-        client.put(
-            path, json={"scope_type": "GLOBAL", "value": True, "expected_version": 2}
-        ).status_code
-        == 422
-    )
+    assert client.put(path, json={"scope_type": "GLOBAL", "value": True}).status_code == 422
     assert client.get("/api/settings/inventory-defaults").json()["negative_stock_allowed"] is False
 
 
@@ -231,7 +208,7 @@ def test_read_and_write_permissions_do_not_depend_on_client_app_name(client):
     assert (
         client.patch(
             "/api/settings/accounting",
-            json={"expected_version": 1, "vat_enabled": True, "application": "admin"},
+            json={"vat_enabled": True, "application": "admin"},
         ).status_code
         == 403
     )
@@ -379,3 +356,107 @@ def test_directory_total_matches_filters_before_pagination(client, directory):
         "total": 1,
     }
     assert client.get(path, params={"q": "missing"}).json() == {"items": [], "total": 0}
+
+
+def test_vat_treatments_decimal_validation_pagination_and_reference_protection(client):
+    path = "/api/reference-data/vat-rates"
+    taxable = create(
+        client, "vat-rates", code="VAT_A", name="VAT A", treatment="TAXABLE", rate="20.1234"
+    )
+    zero = create(client, "vat-rates", code="VAT_B", name="VAT B", treatment="ZERO_RATE")
+    none = create(client, "vat-rates", code="VAT_C", name="VAT C", treatment="NO_VAT")
+    assert taxable["rate"] == "20.1234"
+    assert zero["rate"] == none["rate"] == "0.0000"
+    assert zero["treatment"] != none["treatment"]
+    assert client.get(path, params={"q": "VAT", "limit": 1, "offset": 1}).json() == {
+        "items": [zero],
+        "total": 3,
+    }
+    assert client.get(path, params={"q": "VAT", "limit": 1, "offset": 10}).json() == {
+        "items": [],
+        "total": 3,
+    }
+    for treatment, rate in [
+        ("TAXABLE", "0"),
+        ("TAXABLE", "100.0001"),
+        ("TAXABLE", "20.12345"),
+        ("ZERO_RATE", "5"),
+        ("NO_VAT", "5"),
+        ("OTHER", "0"),
+    ]:
+        assert (
+            client.post(
+                path,
+                json={"code": "INVALID", "name": "Invalid", "treatment": treatment, "rate": rate},
+            ).status_code
+            == 422
+        )
+    updated = client.patch(path + "/" + taxable["id"], json={"rate": "17.1234"})
+    assert updated.status_code == 200
+    assert updated.json()["rate"] == "17.1234"
+    assert (
+        client.patch(
+            "/api/settings/accounting",
+            json={"default_vat_rate_id": taxable["id"]},
+        ).status_code
+        == 200
+    )
+    assert client.patch(path + "/" + taxable["id"], json={"active": False}).status_code == 409
+    assert client.patch(path + "/" + zero["id"], json={"active": False}).status_code == 200
+    assert client.get(path, params={"active": True}).json()["total"] == 2
+    archived = client.get(path, params={"active": False}).json()
+    assert archived["total"] == 1
+    assert archived["items"][0]["id"] == zero["id"]
+    current = client.app.dependency_overrides[get_current_user]()
+    client.app.dependency_overrides[get_current_user] = lambda: replace(
+        current,
+        grants=tuple(grant for grant in current.grants if grant.permission_code == "settings.read"),
+    )
+    assert client.get(path).status_code == 200
+    assert client.patch(path + "/" + none["id"], json={"active": False}).status_code == 403
+
+
+def test_counterparty_pagination_counts_filtered_identifiers_and_archived_records(client):
+    path = "/api/reference-data/counterparties"
+    first = create(
+        client,
+        "counterparties",
+        code="SUP1",
+        name="Alpha",
+        is_supplier=True,
+        is_customer=True,
+        tax_identifier="TAX123",
+    )
+    second = create(
+        client,
+        "counterparties",
+        code="CUS2",
+        name="Beta",
+        is_customer=True,
+        registration_identifier="REG456",
+    )
+    third = create(
+        client,
+        "counterparties",
+        code="OTHER",
+        name="Gamma",
+        is_other_recipient=True,
+        tax_identifier="TAX123",
+        active=False,
+    )
+    page = client.get(path, params={"q": "TAX123", "limit": 1}).json()
+    assert page == {"items": [first], "total": 2}
+    assert client.get(path, params={"q": "TAX123", "limit": 1, "offset": 1}).json() == {
+        "items": [third],
+        "total": 2,
+    }
+    assert client.get(path, params={"q": "TAX123", "active": True}).json() == {
+        "items": [first],
+        "total": 1,
+    }
+    assert client.get(path, params={"q": "REG456"}).json() == {"items": [second], "total": 1}
+    assert client.get(path, params={"q": "TAX123", "offset": 99}).json() == {
+        "items": [],
+        "total": 2,
+    }
+    assert client.get(path, params={"q": "no-match"}).json() == {"items": [], "total": 0}

@@ -30,26 +30,21 @@ class CurrencyRatesService:
             batch=self.uow.records.latest_currency_rates(base.id) if base else None,
         )
 
-    def set_base(
-        self, currency_id: UUID, expected_version: int, actor_id: UUID
-    ) -> CurrencyRatesOverview:
+    def set_base(self, currency_id: UUID, actor_id: UUID) -> CurrencyRatesOverview:
         self.configuration.update(
             "accounting",
             settings_id("accounting"),
             {"currency_id": currency_id},
-            expected_version,
             actor_id,
         )
         return self.overview()
 
-    def load(
-        self, base_currency_id: UUID, expected_version: int, actor_id: UUID
-    ) -> CurrencyRatesOverview:
+    def load(self, base_currency_id: UUID, actor_id: UUID) -> CurrencyRatesOverview:
         overview = self.overview()
         base = overview.base_currency
         if base is None:
             raise ValidationError("Select an accounting currency before loading exchange rates")
-        if base.id != base_currency_id or overview.settings_version != expected_version:
+        if base.id != base_currency_id:
             raise ConflictError(
                 "Accounting settings changed. Reload currencies before loading rates"
             )
@@ -72,8 +67,7 @@ class CurrencyRatesService:
             if currency.id != base.id
         )
         if (
-            latest.settings_version != expected_version
-            or latest.base_currency is None
+            latest.base_currency is None
             or latest.base_currency.id != base.id
             or current_quotes != quotes
         ):
@@ -93,5 +87,5 @@ class CurrencyRatesService:
         self.uow.records.save_currency_rates(batch)
         self.uow.commit()
         return CurrencyRatesOverview(
-            base_currency=base, settings_version=expected_version, batch=batch
+            base_currency=base, settings_version=latest.settings_version, batch=batch
         )

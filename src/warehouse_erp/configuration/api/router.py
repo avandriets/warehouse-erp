@@ -11,6 +11,7 @@ from warehouse_erp.configuration.api.schemas import (
     AccountingSettingsResponse,
     AccountingSettingsUpdate,
     AdjustmentReasonPageResponse,
+    CounterpartyPageResponse,
     CurrencyBaseUpdate,
     CurrencyPageResponse,
     CurrencyRatesLoad,
@@ -22,6 +23,7 @@ from warehouse_erp.configuration.api.schemas import (
     ExchangeRequest,
     ExternalMappingRequest,
     PriceTypePageResponse,
+    VatRatePageResponse,
 )
 from warehouse_erp.configuration.application.currency_rates import CurrencyRatesService
 from warehouse_erp.configuration.application.service import ConfigurationService, settings_id
@@ -75,6 +77,8 @@ def register_directory(kind, create_schema, update_schema, response_schema):
         "adjustment-reasons": AdjustmentReasonPageResponse,
         "price-types": PriceTypePageResponse,
         "currencies": CurrencyPageResponse,
+        "vat-rates": VatRatePageResponse,
+        "counterparties": CounterpartyPageResponse,
     }.get(kind)
 
     def list_records(
@@ -113,8 +117,7 @@ def register_directory(kind, create_schema, update_schema, response_schema):
         return service.update(
             kind,
             item_id,
-            payload.model_dump(exclude_unset=True, exclude={"expected_version"}),
-            payload.expected_version,
+            payload.model_dump(exclude_unset=True),
             actor.user_id,
         )
 
@@ -151,7 +154,6 @@ def register_directory(kind, create_schema, update_schema, response_schema):
             raise ValidationError("Field mapping targets must be unique")
         allowed = set(create_schema.model_fields) | {
             "id",
-            "expected_version",
             "version",
             "created_at",
             "updated_at",
@@ -174,11 +176,7 @@ def register_directory(kind, create_schema, update_schema, response_schema):
                 )
                 raw_id = data.pop("id", None)
                 item_id = UUID(str(raw_id)) if raw_id is not None else None
-                expected = data.pop("expected_version", None)
-                source_version = data.pop("version", None)
-                for version in (expected, source_version):
-                    if version is not None and (type(version) is not int or version < 1):
-                        raise ValueError("version must be a positive integer")
+                data.pop("version", None)
                 for field in ("created_at", "updated_at", "created_by", "updated_by"):
                     data.pop(field, None)
                 values = create_schema.model_validate(data).model_dump()
@@ -186,8 +184,6 @@ def register_directory(kind, create_schema, update_schema, response_schema):
                     {
                         "row": index,
                         "id": item_id,
-                        "expected_version": expected,
-                        "source_version": source_version,
                         "values": values,
                     }
                 )
@@ -332,7 +328,7 @@ def warehouse_settings(
     offset: Offset = 0,
     active: bool | None = None,
 ):
-    return list_warehouses(service, actor, limit, offset, active)
+    return list_warehouses(service, actor, limit, offset, active)["items"]
 
 
 @router.get(
@@ -375,8 +371,7 @@ def update_enterprise(payload: EnterpriseSettingsUpdate, service: Service, actor
     return service.update(
         "enterprise",
         settings_id("enterprise"),
-        payload.model_dump(exclude_unset=True, exclude={"expected_version"}),
-        payload.expected_version,
+        payload.model_dump(exclude_unset=True),
         actor.user_id,
     )
 
@@ -399,8 +394,7 @@ def update_accounting(payload: AccountingSettingsUpdate, service: Service, actor
     return service.update(
         "accounting",
         settings_id("accounting"),
-        payload.model_dump(exclude_unset=True, exclude={"expected_version"}),
-        payload.expected_version,
+        payload.model_dump(exclude_unset=True),
         actor.user_id,
     )
 
@@ -424,8 +418,7 @@ def update_numbering(
 ):
     return service.update_numbering(
         document_type,
-        payload.model_dump(exclude_unset=True, exclude={"expected_version"}),
-        payload.expected_version,
+        payload.model_dump(exclude_unset=True),
         actor.user_id,
     )
 
@@ -466,7 +459,7 @@ def currency_rates(service: RatesService):
     dependencies=[Depends(require_permission(SettingsPermission.MANAGE))],
 )
 def set_currency_base(payload: CurrencyBaseUpdate, service: RatesService, actor: Actor):
-    return service.set_base(payload.currency_id, payload.expected_version, actor.user_id)
+    return service.set_base(payload.currency_id, actor.user_id)
 
 
 @router.post(
@@ -475,4 +468,4 @@ def set_currency_base(payload: CurrencyBaseUpdate, service: RatesService, actor:
     dependencies=[Depends(require_permission(SettingsPermission.MANAGE))],
 )
 def load_currency_rates(payload: CurrencyRatesLoad, service: RatesService, actor: Actor):
-    return service.load(payload.base_currency_id, payload.expected_version, actor.user_id)
+    return service.load(payload.base_currency_id, actor.user_id)

@@ -6,6 +6,9 @@ from sqlalchemy.orm import Session
 
 from warehouse_erp.catalog.api.schemas import (
     CategoryCreate,
+    CategoryListItemResponse,
+    CategoryPageResponse,
+    CategoryReference,
     CategoryResponse,
     CategoryUpdate,
     InventoryPolicySchema,
@@ -21,14 +24,19 @@ from warehouse_erp.catalog.api.schemas import (
     ProductConversionRequest,
     ProductConversionResponse,
     ProductCreate,
+    ProductListItemResponse,
     ProductMeasurementCreate,
     ProductMeasurementResponse,
     ProductMeasurementUpdate,
+    ProductPageResponse,
     ProductResponse,
     ProductUpdate,
     UnitConversionRequest,
     UnitConversionResponse,
     UnitCreate,
+    UnitListItemResponse,
+    UnitPageResponse,
+    UnitReference,
     UnitResponse,
     UnitUpdate,
 )
@@ -50,6 +58,7 @@ from warehouse_erp.catalog.application.commands import (
     UpdateUnit,
 )
 from warehouse_erp.catalog.application.service import CatalogService
+from warehouse_erp.catalog.domain.entities import UnitDimension
 from warehouse_erp.catalog.infrastructure.repositories import SqlAlchemyCatalogUnitOfWork
 from warehouse_erp.catalog.permissions import CatalogPermission
 from warehouse_erp.database import get_db_session
@@ -79,7 +88,8 @@ def create_category(payload: CategoryCreate, service: Service) -> object:
 
 @router.get(
     "/categories",
-    response_model=list[CategoryResponse],
+    response_model=CategoryPageResponse,
+    response_model_exclude_unset=True,
     dependencies=[Depends(require_permission(CatalogPermission.READ))],
 )
 def list_categories(
@@ -89,14 +99,37 @@ def list_categories(
     active: bool | None = None,
     parent_id: UUID | None = None,
     root_only: bool = False,
+    q: Annotated[str | None, Query(max_length=255)] = None,
+    exclude_subtree_id: UUID | None = None,
 ) -> object:
-    return service.list_categories(
+    items, total = service.list_categories_page(
         limit=limit,
         offset=offset,
         active=active,
         parent_id=parent_id,
         root_only=root_only,
+        q=q,
+        exclude_subtree_id=exclude_subtree_id,
     )
+    ancestors = service.category_path(parent_id) if parent_id else []
+    parents = service.category_parents(items)
+    return {
+        "items": [
+            CategoryListItemResponse(
+                **CategoryResponse.model_validate(item).model_dump(),
+                parent=CategoryReference.model_validate(parents[item.parent_id])
+                if item.parent_id in parents
+                else None,
+            )
+            for item in items
+        ],
+        "total": total,
+        **(
+            {"ancestors": [CategoryReference.model_validate(item) for item in ancestors]}
+            if parent_id
+            else {}
+        ),
+    }
 
 
 @router.get(
@@ -117,6 +150,7 @@ def update_category(category_id: UUID, payload: CategoryUpdate, service: Service
     command = UpdateCategory(
         **payload.model_dump(),
         parent_id_set="parent_id" in payload.model_fields_set,
+        description_set="description" in payload.model_fields_set,
     )
     return service.update_category(category_id, command)
 
@@ -145,7 +179,7 @@ def convert_unit(payload: UnitConversionRequest, service: Service) -> object:
 
 @router.get(
     "/units",
-    response_model=list[UnitResponse],
+    response_model=UnitPageResponse,
     dependencies=[Depends(require_permission(CatalogPermission.READ))],
 )
 def list_units(
@@ -153,8 +187,26 @@ def list_units(
     limit: PageLimit = 50,
     offset: PageOffset = 0,
     active: bool | None = None,
+    q: Annotated[str | None, Query(max_length=255)] = None,
+    dimension: UnitDimension | None = None,
+    root_only: bool = False,
 ) -> object:
-    return service.list_units(limit=limit, offset=offset, active=active)
+    items, total = service.list_units_page(
+        limit=limit, offset=offset, active=active, q=q, dimension=dimension, root_only=root_only
+    )
+    bases = service.unit_bases(items)
+    return {
+        "items": [
+            UnitListItemResponse(
+                **UnitResponse.model_validate(item).model_dump(),
+                base_unit=UnitReference.model_validate(bases[item.base_unit_id])
+                if item.base_unit_id in bases
+                else None,
+            )
+            for item in items
+        ],
+        "total": total,
+    }
 
 
 @router.get(
@@ -197,9 +249,13 @@ def create_package_set(payload: PackageSetCreate, service: Service) -> object:
     dependencies=[Depends(require_permission(CatalogPermission.READ))],
 )
 def list_package_sets(
-    service: Service, limit: PageLimit = 50, offset: PageOffset = 0, active: bool | None = None
+    service: Service,
+    limit: PageLimit = 50,
+    offset: PageOffset = 0,
+    active: bool | None = None,
+    q: Annotated[str | None, Query(max_length=255)] = None,
 ) -> object:
-    return service.list_package_sets(limit=limit, offset=offset, active=active)
+    return service.list_package_sets(limit=limit, offset=offset, active=active, q=q)
 
 
 @router.get(
@@ -279,7 +335,7 @@ def create_product(payload: ProductCreate, service: Service) -> object:
 
 @router.get(
     "/products",
-    response_model=list[ProductResponse],
+    response_model=ProductPageResponse,
     dependencies=[Depends(require_permission(CatalogPermission.READ))],
 )
 def list_products(
@@ -288,8 +344,27 @@ def list_products(
     offset: PageOffset = 0,
     active: bool | None = None,
     category_id: UUID | None = None,
+    q: Annotated[str | None, Query(max_length=255)] = None,
 ) -> object:
-    return service.list_products(limit=limit, offset=offset, active=active, category_id=category_id)
+    items, total = service.list_products_page(
+        limit=limit, offset=offset, active=active, category_id=category_id, q=q
+    )
+    categories, units = service.product_references(items)
+    return {
+        "items": [
+            ProductListItemResponse(
+                **ProductResponse.model_validate(item).model_dump(),
+                category=CategoryReference.model_validate(categories[item.category_id])
+                if item.category_id in categories
+                else None,
+                storage_unit=UnitReference.model_validate(units[item.storage_unit_id])
+                if item.storage_unit_id in units
+                else None,
+            )
+            for item in items
+        ],
+        "total": total,
+    }
 
 
 @router.get(
@@ -340,7 +415,17 @@ def create_measurement(
     dependencies=[Depends(require_permission(CatalogPermission.READ))],
 )
 def list_measurements(product_id: UUID, service: Service, active: bool | None = None) -> object:
-    return service.list_measurements(product_id, active=active)
+    items = service.list_measurements(product_id, active=active)
+    units = service.measurement_units(items)
+    return [
+        ProductMeasurementResponse(
+            **ProductMeasurementResponse.model_validate(item).model_dump(exclude={"unit"}),
+            unit=UnitReference.model_validate(units[item.unit_id])
+            if item.unit_id in units
+            else None,
+        )
+        for item in items
+    ]
 
 
 @router.patch(
@@ -386,7 +471,11 @@ def update_barcode(
     product_id: UUID, barcode_id: UUID, payload: ProductBarcodeUpdate, service: Service
 ) -> object:
     return service.update_barcode(
-        product_id, barcode_id, UpdateProductBarcode(**payload.model_dump())
+        product_id,
+        barcode_id,
+        UpdateProductBarcode(
+            **payload.model_dump(), package_id_set="package_id" in payload.model_fields_set
+        ),
     )
 
 

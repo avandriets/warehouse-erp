@@ -51,6 +51,16 @@ class WarehouseResponse(BaseModel):
     updated_by: UUID | None
 
 
+class WarehouseDetailsResponse(WarehouseResponse):
+    can_manage: bool
+
+
+class WarehousePageResponse(BaseModel):
+    items: list[WarehouseDetailsResponse]
+    total: int = Field(ge=0)
+    can_create: bool
+
+
 class LocationCreate(BaseModel):
     code: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=255)

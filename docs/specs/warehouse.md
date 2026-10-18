@@ -42,6 +42,8 @@ The domain must not depend on FastAPI, SQLAlchemy, HTTP, or database-specific ty
 - Inventory, document lines, batches, and stock balances reference `product_id`; inventory does not own catalog descriptions or images.
 - Each separately tracked item is represented by a Product record, including items distinguished by variant attributes.
 
+The product creation screen edits only the main product fields. After creation, open the saved product card and show Attributes, Barcodes, and Additional measurements as independent sections with their own dialogs and request states. Each section saves independently from the main form; successful detail operations preserve unsaved main-form fields. Attribute changes use an attributes-only Product PATCH, and main-form updates omit attributes. Barcode and additional-measurement status is changed through explicit Archive/Restore table actions; archival requires confirmation, and ordinary edit forms do not expose an Active checkbox or change status. Non-product selector dictionaries are loaded by the parent form and passed to the sections.
+
 Separate warehouse stock tracking from issue allocation. Warehouse settings apply to every Product stored in that warehouse; Product and Category overrides cannot change these settings.
 
 Each Warehouse has a typed inventory policy:
@@ -75,23 +77,26 @@ V1 includes these business directories:
 - Storage analytic definitions and controlled values: the optional balance-defining analytics described in section 9.
 - Write-off/adjustment reasons: code, name, applicable operation, and active state; reasons are mandatory for these operations, including spoilage/disposal.
 - VAT rates/treatments: rates and distinct no-VAT/zero-rate treatments used in monetary documents and exports.
-- Currencies: code, name, symbol, and monetary rounding/display rules. V1 uses one selected accounting currency. The Currencies screen can select it through versioned accounting settings and manually load reference exchange rates from the internet.
+- Currencies: code, name, symbol, and monetary rounding/display rules. V1 uses one selected accounting currency. The Currencies screen can select it through accounting settings and manually load reference exchange rates from the internet.
 - Price types: code, name, default tax-inclusive/exclusive entry mode, and active state. Users can define types such as retail, wholesale, or purchase; these are examples rather than mandatory seeded types. V1 prices use the accounting currency.
 
 Store price values separately from PriceType definitions through Price Setting documents (section 5.3): Product, price type, effective date, amount, and price unit. A type is a reusable category, not a price amount. Retain price history; select the applicable effective price when filling a monetary document and save the actual price/tax mode on its line. Later price changes never rewrite posted documents. Price lists do not define stock buckets or replace receipt cost used by cost accounting. Automatic price formulas, discounts, and multicurrency price conversion are deferred unless separately requested.
 
 Users and roles remain in identity administration. Enterprise details stay in settings. Document types, batch-selection strategies, and valuation methods are fixed system choices rather than editable directories. Batches are receipt-document references as described in section 6, not a standalone manually maintained directory.
 
-Deactivate referenced master-data records instead of deleting them; preserve references in documents and history. Optional directories must not impose extra fields on simple quantity-only workflows.
+Deactivate referenced master-data records instead of deleting them; preserve references in documents and history. Directory cards and lists provide explicit Archive/Restore actions. Archival requires confirmation; ordinary field forms have no Active checkbox and their updates omit status. New records start active. Card status changes preserve unsaved fields and update the cached record/version before subsequent saves. Form action panels do not contain reload buttons. Load failures expose Retry through the state component; any reload offered after a write error appears beside that error with a warning that unsaved changes will be discarded. Existing permission, reference and structural restrictions apply independently of the UI. Optional directories must not impose extra fields on simple quantity-only workflows.
 
 ### 3.2 Shared master-data behavior
+
+Master-data and settings updates do not require client-supplied versions and do not reject an edit solely because another user saved after the form was opened. Later successful writes win for supplied fields. Server-owned revision numbers may remain as audit metadata. Preserve permission checks, stable codes, reference validation, transactional consistency and structural accounting locks. Imports identify existing records by UUID and ignore exported revision metadata.
 
 Apply these rules consistently across business directories:
 
 - Identity: use immutable internal identifiers and stable codes unique within the directory's declared scope. Names can be changed. Follow existing code-normalization rules; code changes require an explicit migration/audit policy.
 - Archiving: deactivate referenced records instead of deleting them. Historical documents retain references and remain readable. Exclude archived records from ordinary new-document selection, while allowing users to view/search archived entries explicitly. Deactivation does not remove posted data or bypass structural locks.
 - Search: support code/name search, Product barcode lookup, and counterparty tax/registration identifier lookup. Use pagination, stable sorting, applicable filters, and indexed lookup paths; do not load entire directories to fill a selector.
-- Paginated directory APIs: `GET /api/reference-data/adjustment-reasons`, `GET /api/reference-data/price-types`, and `GET /api/reference-data/currencies` return `{ items, total }`. Both use the same code/name and active-state filters; `total` counts matching records before `limit`/`offset`. Other directory list contracts remain unchanged.
+- Paginated directory APIs: `GET /api/reference-data/adjustment-reasons`, `GET /api/reference-data/price-types`, `GET /api/reference-data/currencies`, `GET /api/reference-data/vat-rates`, and `GET /api/reference-data/counterparties` return `{ items, total }`. They use the same search and active-state filters for rows and totals; counterparty search also includes tax and registration identifiers; `total` counts matching records before `limit`/`offset`. Category lists at `GET /api/catalog/categories` also return `{ items, total }`, support code/name search and direct-child/root filters, and may exclude a subtree when selecting a parent. Category list rows include a parent summary (identifier, code, name, active state) for displaying the parent without per-row lookups; roots have no parent summary. Direct-child pages also include the path from root to the opened category for navigable breadcrumbs, independently of row filters and pagination. Unit lists at `GET /api/catalog/units` return `{ items, total }` with code/name/symbol/classifier search, active/dimension filters, a root-only filter for base-unit selection, and base-unit summaries for display. Warehouse lists at `GET /api/warehouses` return `{ items, total, can_create }`, support code/name and active filters, and expose per-record `can_manage`. Both rows and counts respect scoped warehouse read grants. Product lists at `GET /api/catalog/products` return `{ items, total }`, support code/name search and exact active-barcode lookup plus category/active filters, and include category and storage-unit summaries for display without per-row lookups. Package-set selectors support bounded code/name search while retaining their array contract. Product measurement lists include unit summaries. Other directory list contracts remain unchanged.
+- Product barcodes: show barcode records in a table on the product card. Add/edit forms and archival confirmation use dialogs. Edits may correct the barcode value or its package association; keep the record identifier and global barcode uniqueness, validate package membership, and reject metadata edits for inactive products. Omitting the package field preserves its association; explicit null clears it.
 - Duplicate protection: reject duplicate normalized codes and barcodes. Warn about similar names and matching counterparty identifiers for review rather than automatically merging or rejecting legitimately distinct records.
 - Import/export: support bulk master-data exchange with explicit field mapping, validation preview, row-level error reporting, and duplicate checks. Preserve identifiers and references; imported changes follow the same permissions, audit, deactivation, and structural-lock rules as interactive edits. Never silently overwrite by matching a name or import inventory movements through master-data import.
 - Audit: record who created, changed, and archived a record and when; retain meaningful before/after changes. Master-data edits must not rewrite posted document snapshots or reinterpret ledger history.
@@ -386,7 +391,7 @@ Implement posting as an application service with domain rules, not as controller
 
 The posting transaction must:
 
-1. Load and lock the document or verify its optimistic version.
+1. Load and lock the document.
 2. Verify that it is `DRAFT` and that the idempotency key has not already succeeded.
 3. Resolve effective typed inventory policy for each Product and Warehouse involved; transfers resolve both source and destination policies.
 4. Validate header, lines, positive quantities, units, warehouses, locations, permissions, stock dimensions, batch data, and the open accounting period.
@@ -620,9 +625,9 @@ API: save/freeze document version + PostingJob + Outbox in one transaction
   -> COMMIT -> acknowledge RabbitMQ message
 ```
 
-The API creates durable posting requests; RabbitMQ buffers and delivers them; the service executes them. RabbitMQ messages contain job/document identifiers, operation, and expected document version, not an authoritative copy of editable document data. All stock-changing operations, including receipts, issues, transfers, adjustments, and reversals, go through this service. Do not retain an alternative synchronous API path that bypasses the queue. Closing and structural-setting changes still coordinate through the same period/policy guards.
+The API creates durable posting requests; RabbitMQ buffers and delivers them; the service executes them. RabbitMQ messages contain job/document identifiers, operation, and frozen document snapshot identifier, not an authoritative copy of editable document data. All stock-changing operations, including receipts, issues, transfers, adjustments, and reversals, go through this service. Do not retain an alternative synchronous API path that bypasses the queue. Closing and structural-setting changes still coordinate through the same period/policy guards.
 
-A request atomically records the initiating user, operation, expected version, idempotency key, and outbox entry, and freezes editing of the requested document version. Reject competing edits/requests. The service loads the version from the database, revalidates permissions and current period/policy/availability, and preserves initiating-user audit identity along with worker execution metadata. Do not put bearer tokens in messages.
+A request atomically records the initiating user, operation, frozen document snapshot, idempotency key, and outbox entry, and freezes editing of the requested document version. Reject competing edits/requests. The service loads the version from the database, revalidates permissions and current period/policy/availability, and preserves initiating-user audit identity along with worker execution metadata. Do not put bearer tokens in messages.
 
 Keep processing state in a separate PostingJob, e.g. QUEUED, PROCESSING, SUCCEEDED, REJECTED, FAILED. DRAFT/POSTED/REVERSED remain business document states; a QUEUED job has no stock effect. Return HTTP 202 and a job identifier when accepted; expose job status with a human-readable failure reason. Documents stay immutable while a live request is pending; allow correction/resubmission after a terminal failure through explicit versioning. Recover abandoned PROCESSING jobs safely.
 
@@ -714,7 +719,7 @@ Each warehouse has `address_storage_enabled: boolean = false`.
 
 ### 11.3.1 Warehouse batch tracking and allocation
 
-Configure `tracking_mode = NONE | BATCH` and, for BATCH only, `issue_strategy = MANUAL | FIFO | FEFO` separately for each warehouse in general warehouse settings. Product cards expose the expiry requirement, not warehouse tracking or allocation settings. These settings are editable in the admin application and read-only in the warehouse application, as described in section 11.11.
+Configure `tracking_mode = NONE | BATCH` and, for BATCH only, `issue_strategy = MANUAL | FIFO | FEFO` on each warehouse card, together with addressed storage. Editing requires global `settings.manage` and management permission for that warehouse. Warehouse managers without settings permission see policy values read-only and edit only directory metadata. Product cards expose the expiry requirement, not warehouse tracking or allocation settings.
 
 Lock warehouse tracking mode after the first stock posting in that warehouse, including opening balances. Changing allocation strategy is prospective: selecting FEFO requires expiry dates on existing stock eligible for allocation and on future batch receipts. Enabling a Product's expiry requirement requires all its existing stock to be in BATCH warehouses with expiry data; reject the change until these prerequisites hold. Disabling the requirement does not remove stored expiry dates or bypass restrictions on expired stock.
 
@@ -800,11 +805,11 @@ Use a single shared backend source for general settings and user profiles. Do no
 | --- | --- | --- |
 | Enterprise | View and edit with permissions | View only |
 | Accounting | View and edit with permissions | View only |
-| Warehouses (general warehouse settings) | View and edit with permissions | View only |
+| Warehouses (warehouse card) | View and edit with permissions | View and edit with settings and warehouse management permissions |
 | Documents (general rules and numbering) | View and edit with permissions | View only |
 | My profile / user preferences | View/edit own profile | View/edit own profile |
 
-Group Enterprise, Accounting, Warehouses, and Documents under general settings in the admin application. Provide the same four sections in the warehouse application in read-only mode, with values and explanations but no save/edit actions, including for users who also have administrative permissions. Structural locks from section 11.10 still apply when editing through the admin application.
+Group Enterprise, Accounting, and Documents under general settings in the admin application. Provide those sections in the warehouse application in read-only mode, with values and explanations but no save/edit actions. Configure warehouse policy on the individual warehouse card with settings and warehouse management permissions. Structural locks from section 11.10 still apply.
 
 Warehouse general-settings screens do not define permissions for separate operational warehouse/location directories; directory access remains governed by their module permissions.
 
@@ -856,7 +861,7 @@ GET    /api/inventory/movements?sourceDocumentId=...
 GET    /api/inventory/balances?productId=...&warehouseId=...
 ```
 
-Use optimistic versioning for draft edits and idempotency keys for posting, reversal, and document generation from orders. Return domain-specific conflicts rather than leaking database errors.
+Draft edits use ordinary partial updates without client-supplied edit versions. Use idempotency keys for posting, reversal, and document generation from orders. Return domain-specific conflicts rather than leaking database errors.
 
 ## 14. Suggested implementation order
 
@@ -958,7 +963,7 @@ At minimum, cover:
 - Concurrent hot-key issues cannot oversell when negatives are forbidden; transfers lock keys deterministically and remain atomic.
 - Historical snapshots/boundaries and quantity-only backdated deficit checks are correct; costed backdating restrictions are enforced.
 - Projection rebuilding reconciles journals without losing concurrently posted movements.
-- Admin general-setting edits enforce permissions/structural locks; warehouse general-setting screens are read-only.
+- General-setting edits enforce permissions/structural locks; warehouse cards allow warehouse policy edits only with settings and warehouse management permissions.
 - Both applications read/write the same own-profile preferences; self-service profile changes cannot modify privileges or another user.
 - Synchronous posting returns success only after commit; retries after a lost response return the recorded result without duplicate movements.
 - Concurrent HTTP posting uses the same locks and idempotency guarantees as all other application entry points.

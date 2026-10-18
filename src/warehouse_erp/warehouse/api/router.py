@@ -14,6 +14,8 @@ from warehouse_erp.warehouse.api.schemas import (
     LocationResponse,
     LocationUpdate,
     WarehouseCreate,
+    WarehouseDetailsResponse,
+    WarehousePageResponse,
     WarehouseResponse,
     WarehouseUpdate,
 )
@@ -56,13 +58,14 @@ def create_warehouse(payload: WarehouseCreate, service: Service, actor: Actor) -
     return service.create_warehouse(**payload.model_dump(), actor_id=actor.user_id)
 
 
-@router.get("/warehouses", response_model=list[WarehouseResponse])
+@router.get("/warehouses", response_model=WarehousePageResponse)
 def list_warehouses(
     service: Service,
     actor: Actor,
     limit: PageLimit = 50,
     offset: PageOffset = 0,
     active: bool | None = None,
+    q: Annotated[str | None, Query(max_length=255)] = None,
 ) -> object:
     if actor.status is not UserStatus.ACTIVE:
         raise ForbiddenError("User account is not active")
@@ -78,15 +81,34 @@ def list_warehouses(
         )
         if not allowed_ids:
             raise ForbiddenError(f"Permission required: {WarehousePermission.READ}")
-    return service.list_warehouses(
-        active=active, allowed_ids=allowed_ids, limit=limit, offset=offset
+    items, total = service.list_warehouses_page(
+        active=active, allowed_ids=allowed_ids, limit=limit, offset=offset, q=q
     )
+    return {
+        "items": [
+            WarehouseDetailsResponse(
+                **WarehouseResponse.model_validate(item).model_dump(),
+                can_manage=actor.has_permission(
+                    WarehousePermission.MANAGE, scope_type=ScopeType.WAREHOUSE, scope_id=item.id
+                ),
+            )
+            for item in items
+        ],
+        "total": total,
+        "can_create": actor.has_permission(WarehousePermission.MANAGE),
+    }
 
 
-@router.get("/warehouses/{warehouse_id}", response_model=WarehouseResponse)
+@router.get("/warehouses/{warehouse_id}", response_model=WarehouseDetailsResponse)
 def get_warehouse(warehouse_id: UUID, service: Service, actor: Actor) -> object:
     _access(actor, WarehousePermission.READ, warehouse_id)
-    return service.get_warehouse(warehouse_id)
+    item = service.get_warehouse(warehouse_id)
+    return WarehouseDetailsResponse(
+        **WarehouseResponse.model_validate(item).model_dump(),
+        can_manage=actor.has_permission(
+            WarehousePermission.MANAGE, scope_type=ScopeType.WAREHOUSE, scope_id=item.id
+        ),
+    )
 
 
 @router.patch("/warehouses/{warehouse_id}", response_model=WarehouseResponse)

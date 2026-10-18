@@ -231,17 +231,17 @@ class SqlAlchemyConfigurationRepository:
         )
         self.session.flush()
 
-    def save(self, kind: str, item: Record, expected_version: int | None) -> None:
-        if expected_version is None:
-            self.session.add(MODELS[kind](**model_values(item)))
-        else:
-            result = self.session.execute(
-                update(MODELS[kind])
-                .where(MODELS[kind].id == str(item.id), MODELS[kind].version == expected_version)
-                .values(**model_values(item))
-            )
-            if result.rowcount != 1:
-                raise ConflictError("Configuration was changed concurrently")
+    def add(self, kind: str, item: Record) -> None:
+        self.session.add(MODELS[kind](**model_values(item)))
+        self._flush_record()
+
+    def save(self, kind: str, item: Record) -> None:
+        self.session.execute(
+            update(MODELS[kind]).where(MODELS[kind].id == str(item.id)).values(**model_values(item))
+        )
+        self._flush_record()
+
+    def _flush_record(self) -> None:
         try:
             self.session.flush()
         except IntegrityError as exc:

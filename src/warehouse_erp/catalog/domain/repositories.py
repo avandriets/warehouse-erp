@@ -9,6 +9,7 @@ from warehouse_erp.catalog.domain.entities import (
     ProductBarcode,
     ProductMeasurement,
     Unit,
+    UnitDimension,
 )
 
 
@@ -18,6 +19,8 @@ class CategoryRepository(Protocol):
     def save(self, category: Category) -> None: ...
     def get(self, category_id: UUID) -> Category | None: ...
     def get_by_code(self, code: str) -> Category | None: ...
+    def get_many(self, category_ids: set[UUID]) -> list[Category]: ...
+    def ancestors(self, category_id: UUID) -> list[Category]: ...
     def list(
         self,
         *,
@@ -26,7 +29,19 @@ class CategoryRepository(Protocol):
         active: bool | None,
         parent_id: UUID | None,
         root_only: bool,
+        q: str | None = None,
+        exclude_subtree_id: UUID | None = None,
     ) -> list[Category]: ...
+
+    def count(
+        self,
+        *,
+        active: bool | None,
+        parent_id: UUID | None,
+        root_only: bool,
+        q: str | None = None,
+        exclude_subtree_id: UUID | None = None,
+    ) -> int: ...
 
 
 class UnitRepository(Protocol):
@@ -34,7 +49,25 @@ class UnitRepository(Protocol):
     def save(self, unit: Unit) -> None: ...
     def get(self, unit_id: UUID) -> Unit | None: ...
     def get_by_code(self, code: str) -> Unit | None: ...
-    def list(self, *, limit: int, offset: int, active: bool | None) -> list[Unit]: ...
+    def list(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        active: bool | None,
+        q: str | None = None,
+        dimension: UnitDimension | None = None,
+        root_only: bool = False,
+    ) -> list[Unit]: ...
+    def count(
+        self,
+        *,
+        active: bool | None,
+        q: str | None,
+        dimension: UnitDimension | None,
+        root_only: bool,
+    ) -> int: ...
+    def get_many(self, unit_ids: set[UUID]) -> list[Unit]: ...
 
 
 class ProductRepository(Protocol):
@@ -47,8 +80,15 @@ class ProductRepository(Protocol):
     def get_by_package_set(self, package_set_id: UUID) -> Product | None: ...
     def list_by_package_set(self, package_set_id: UUID) -> list[Product]: ...
     def list(
-        self, *, limit: int, offset: int, active: bool | None, category_id: UUID | None
+        self,
+        *,
+        limit: int,
+        offset: int,
+        active: bool | None,
+        category_id: UUID | None,
+        q: str | None = None,
     ) -> list[Product]: ...
+    def count(self, *, active: bool | None, category_id: UUID | None, q: str | None) -> int: ...
 
 
 class PackageSetRepository(Protocol):
@@ -57,7 +97,9 @@ class PackageSetRepository(Protocol):
     def get(self, item_id: UUID) -> PackageSet | None: ...
     def get_by_code(self, code: str) -> PackageSet | None: ...
     def lock(self, item_id: UUID) -> None: ...
-    def list(self, *, limit: int, offset: int, active: bool | None) -> list[PackageSet]: ...
+    def list(
+        self, *, limit: int, offset: int, active: bool | None, q: str | None = None
+    ) -> list[PackageSet]: ...
 
 
 class PackageRepository(Protocol):

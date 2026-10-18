@@ -88,16 +88,45 @@ class CatalogService:
             root_only=root_only,
         )
 
+    def list_categories_page(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        active: bool | None,
+        parent_id: UUID | None,
+        root_only: bool,
+        q: str | None,
+        exclude_subtree_id: UUID | None,
+    ) -> tuple[list[Category], int]:
+        filters = dict(
+            active=active,
+            parent_id=parent_id,
+            root_only=root_only,
+            q=q,
+            exclude_subtree_id=exclude_subtree_id,
+        )
+        items = self.uow.categories.list(limit=limit, offset=offset, **filters)
+        return items, self.uow.categories.count(**filters)
+
+    def category_parents(self, categories: list[Category]) -> dict[UUID, Category]:
+        ids = {category.parent_id for category in categories if category.parent_id is not None}
+        return {parent.id: parent for parent in self.uow.categories.get_many(ids)}
+
+    def category_path(self, category_id: UUID) -> list[Category]:
+        self.get_category(category_id)
+        return self.uow.categories.ancestors(category_id)
+
     def update_category(self, category_id: UUID, command: UpdateCategory) -> Category:
         self.uow.categories.lock_tree()
         category = self.get_category(category_id)
         if command.name is not None:
             category.name = validate_name(command.name)
         if command.parent_id_set:
-            if command.parent_id is not None:
+            if command.parent_id is not None and command.parent_id != category.parent_id:
                 self._validate_category_parent(category.id, command.parent_id)
             category.parent_id = command.parent_id
-        if command.description is not None:
+        if command.description_set or command.description is not None:
             category.description = command.description
         if command.active is not None:
             category.active = command.active
@@ -137,6 +166,25 @@ class CatalogService:
 
     def list_units(self, *, limit: int, offset: int, active: bool | None) -> list[Unit]:
         return self.uow.units.list(limit=limit, offset=offset, active=active)
+
+    def list_units_page(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        active: bool | None,
+        q: str | None,
+        dimension: UnitDimension | None,
+        root_only: bool,
+    ) -> tuple[list[Unit], int]:
+        filters = dict(active=active, q=q, dimension=dimension, root_only=root_only)
+        return self.uow.units.list(limit=limit, offset=offset, **filters), self.uow.units.count(
+            **filters
+        )
+
+    def unit_bases(self, units: list[Unit]) -> dict[UUID, Unit]:
+        ids = {unit.base_unit_id for unit in units if unit.base_unit_id is not None}
+        return {unit.id: unit for unit in self.uow.units.get_many(ids)}
 
     def update_unit(self, unit_id: UUID, command: UpdateUnit) -> Unit:
         unit = self.get_unit(unit_id)
@@ -207,9 +255,9 @@ class CatalogService:
         return item
 
     def list_package_sets(
-        self, *, limit: int, offset: int, active: bool | None
+        self, *, limit: int, offset: int, active: bool | None, q: str | None = None
     ) -> list[PackageSet]:
-        return self.uow.package_sets.list(limit=limit, offset=offset, active=active)
+        return self.uow.package_sets.list(limit=limit, offset=offset, active=active, q=q)
 
     def update_package_set(self, item_id: UUID, command: UpdatePackageSet) -> PackageSet:
         item = self.get_package_set(item_id)
@@ -375,6 +423,27 @@ class CatalogService:
             limit=limit, offset=offset, active=active, category_id=category_id
         )
 
+    def list_products_page(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        active: bool | None,
+        category_id: UUID | None,
+        q: str | None,
+    ):
+        return (
+            self.uow.products.list(
+                limit=limit, offset=offset, active=active, category_id=category_id, q=q
+            ),
+            self.uow.products.count(active=active, category_id=category_id, q=q),
+        )
+
+    def product_references(self, products: list[Product]):
+        categories = self.uow.categories.get_many({item.category_id for item in products})
+        units = self.uow.units.get_many({item.storage_unit_id for item in products})
+        return ({item.id: item for item in categories}, {item.id: item for item in units})
+
     def update_product(self, product_id: UUID, command: UpdateProduct) -> Product:
         if command.default_vat_rate_id_set and command.default_vat_rate_id is not None:
             self.uow.products.validate_vat_reference(command.default_vat_rate_id)
@@ -511,6 +580,12 @@ class CatalogService:
                 if existing.id != item.id and existing.is_report_unit:
                     raise ConflictError("Product already has a report unit")
 
+    def measurement_units(self, measurements: list[ProductMeasurement]) -> dict[UUID, Unit]:
+        return {
+            unit.id: unit
+            for unit in self.uow.units.get_many({item.unit_id for item in measurements})
+        }
+
     def create_barcode(self, command: CreateProductBarcode) -> ProductBarcode:
         product = self._lock_product(command.product_id)
         if not product.active:
@@ -535,12 +610,26 @@ class CatalogService:
         item = self.uow.barcodes.get_for_update(item_id)
         if item is None or item.product_id != product_id:
             raise NotFoundError("Product barcode not found")
-        if command.active:
+        value = (
+            ProductBarcode(product_id=product_id, value=command.value).value
+            if command.value is not None
+            else item.value
+        )
+        package_id = command.package_id if command.package_id_set else item.package_id
+        active = command.active if command.active is not None else item.active
+        metadata_changed = value != item.value or package_id != item.package_id
+        if active or metadata_changed:
             if not product.active:
                 raise ValidationError("Product is inactive")
-            if item.package_id is not None:
-                self._active_package_factor(product, item.package_id)
-        item.active = command.active
+            if package_id is not None:
+                self._active_package_factor(product, package_id)
+        if value != item.value:
+            existing = self.uow.barcodes.get_by_value(value)
+            if existing and existing.id != item.id:
+                raise ConflictError("Barcode already exists")
+        item.value = value
+        item.package_id = package_id
+        item.active = active
         item.updated_at = utc_now()
         self.uow.barcodes.save(item)
         self.uow.commit()

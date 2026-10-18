@@ -1,4 +1,5 @@
 from decimal import Decimal
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -50,7 +51,7 @@ def test_catalog_flow_creates_product_with_expiry_requirement(client: TestClient
 
     listed = client.get(f"/api/catalog/products?category_id={category['id']}")
     assert listed.status_code == 200
-    assert [item["id"] for item in listed.json()] == [product["id"]]
+    assert [item["id"] for item in listed.json()["items"]] == [product["id"]]
 
     fetched = client.get(f"/api/catalog/products/{product['id']}")
     assert fetched.status_code == 200
@@ -73,8 +74,8 @@ def test_category_tree_supports_roots_children_and_cycle_protection(
 
     roots = client.get("/api/catalog/categories?root_only=true")
     children = client.get(f"/api/catalog/categories?parent_id={root['id']}")
-    assert [category["id"] for category in roots.json()] == [root["id"]]
-    assert [category["id"] for category in children.json()] == [child["id"]]
+    assert [category["id"] for category in roots.json()["items"]] == [root["id"]]
+    assert [category["id"] for category in children.json()["items"]] == [child["id"]]
 
     cycle = client.patch(
         f"/api/catalog/categories/{root['id']}",
@@ -456,3 +457,264 @@ def test_legacy_unit_can_be_classified_only_once(client: TestClient) -> None:
     assert updated.status_code == 200
     rejected = client.patch(f"/api/catalog/units/{unit['id']}", json={"dimension": "MASS"})
     assert rejected.status_code == 422
+
+
+def test_categories_search_pagination_parent_selection_and_nullable_description(client):
+    path = "/api/catalog/categories"
+
+    def create(code, name, parent_id=None, description=None):
+        response = client.post(
+            path,
+            json={"code": code, "name": name, "parent_id": parent_id, "description": description},
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    root = create("ROOT", "Root", description="Old description")
+    child = create("CHILD", "Child", root["id"])
+    grandchild = create("GRAND", "Grandchild", child["id"])
+    other = create("OTHER", "Other")
+    root["parent"] = None
+    other["parent"] = None
+    child["parent"] = {key: root[key] for key in ("id", "code", "name", "active")}
+    grandchild["parent"] = {key: child[key] for key in ("id", "code", "name", "active")}
+    assert client.get(path, params={"q": "child", "limit": 1}).json() == {
+        "items": [child],
+        "total": 2,
+    }
+    assert client.get(path, params={"q": "child", "offset": 1, "limit": 1}).json() == {
+        "items": [grandchild],
+        "total": 2,
+    }
+    assert client.get(path, params={"parent_id": root["id"]}).json() == {
+        "items": [child],
+        "total": 1,
+        "ancestors": [{key: root[key] for key in ("id", "code", "name", "active")}],
+    }
+    assert client.get(path, params={"exclude_subtree_id": root["id"], "active": True}).json() == {
+        "items": [other],
+        "total": 1,
+    }
+    assert client.get(path, params={"q": "no-match"}).json() == {"items": [], "total": 0}
+    assert (
+        client.patch(path + "/" + root["id"], json={"description": None}).json()["description"]
+        is None
+    )
+    assert client.patch(path + "/" + root["id"], json={"code": "RENAMED"}).status_code == 422
+    client.patch(path + "/" + root["id"], json={"active": False})
+    active_children = client.get(path, params={"parent_id": root["id"], "active": True}).json()
+    assert active_children["items"][0]["parent"] == {
+        "id": root["id"],
+        "code": "ROOT",
+        "name": "Root",
+        "active": False,
+    }
+    renamed = client.patch(path + "/" + root["id"], json={"name": "Renamed parent"})
+    assert renamed.status_code == 200
+    # The parent need not match the child's search or be on the same page.
+    searched = client.get(path, params={"q": "CHILD", "limit": 1, "active": True}).json()
+    assert searched["items"][0]["parent"]["name"] == "Renamed parent"
+    # Keeping a historical archived parent must not prevent editing a child.
+    assert (
+        client.patch(
+            path + "/" + child["id"], json={"name": "Changed", "parent_id": root["id"]}
+        ).status_code
+        == 200
+    )
+    assert client.get(path, params={"root_only": True, "active": True}).json() == {
+        "items": [other],
+        "total": 1,
+    }
+    detached = client.patch(path + "/" + child["id"], json={"parent_id": None})
+    assert detached.status_code == 200
+    assert detached.json()["parent_id"] is None
+
+
+def test_category_breadcrumb_path_from_root_handles_empty_filtered_pages_and_moves(client):
+    path = "/api/catalog/categories"
+    root = client.post(path, json={"code": "ROOT", "name": "Root"}).json()
+    child = client.post(
+        path, json={"code": "CHILD", "name": "Child", "parent_id": root["id"]}
+    ).json()
+    leaf = client.post(path, json={"code": "LEAF", "name": "Leaf", "parent_id": child["id"]}).json()
+    client.patch(path + "/" + root["id"], json={"active": False, "name": "Renamed root"})
+    page = client.get(
+        path, params={"parent_id": leaf["id"], "q": "no-match", "active": True, "offset": 50}
+    ).json()
+    assert page["items"] == []
+    assert page["total"] == 0
+    assert [item["id"] for item in page["ancestors"]] == [root["id"], child["id"], leaf["id"]]
+    assert page["ancestors"][0]["name"] == "Renamed root"
+    assert page["ancestors"][0]["active"] is False
+    client.patch(path + "/" + child["id"], json={"parent_id": None})
+    moved = client.get(path, params={"parent_id": leaf["id"]}).json()
+    assert [item["id"] for item in moved["ancestors"]] == [child["id"], leaf["id"]]
+    assert client.get(path, params={"parent_id": str(uuid4())}).status_code == 404
+
+
+def test_units_paginated_search_base_filters_and_immutable_conversion(client):
+    path = "/api/catalog/units"
+    kg = client.post(
+        path,
+        json={
+            "code": "KG",
+            "name": "Kilogram",
+            "symbol": "kg",
+            "dimension": "MASS",
+            "classifier_code": "166",
+        },
+    ).json()
+    gram = client.post(
+        path,
+        json={
+            "code": "G",
+            "name": "Gram",
+            "symbol": "g",
+            "dimension": "MASS",
+            "base_unit_id": kg["id"],
+            "factor_to_base": "0.001",
+        },
+    ).json()
+    pcs = client.post(
+        path, json={"code": "PCS", "name": "Pieces", "symbol": "pcs", "dimension": "COUNT"}
+    ).json()
+    mass = client.get(path, params={"dimension": "MASS", "limit": 1}).json()
+    assert mass["total"] == 2
+    assert mass["items"][0]["id"] == gram["id"]
+    assert mass["items"][0]["factor_to_base"] == "0.001000000"
+    assert mass["items"][0]["base_unit"]["name"] == "Kilogram"
+    assert (
+        client.get(path, params={"dimension": "MASS", "offset": 1, "limit": 1}).json()["items"][0][
+            "id"
+        ]
+        == kg["id"]
+    )
+    bases = client.get(path, params={"dimension": "MASS", "root_only": True, "active": True}).json()
+    assert [item["id"] for item in bases["items"]] == [kg["id"]]
+    assert bases["total"] == 1
+    for term in ("KG", "Kilogram", "kg", "166"):
+        assert client.get(path, params={"q": term}).json()["total"] == 1
+    assert client.get(path, params={"q": "no-match"}).json() == {"items": [], "total": 0}
+    assert (
+        client.patch(path + "/" + gram["id"], json={"base_unit_id": pcs["id"]}).status_code == 422
+    )
+    assert client.patch(path + "/" + gram["id"], json={"factor_to_base": "1"}).status_code == 422
+    assert client.patch(path + "/" + gram["id"], json={"code": "NEW"}).status_code == 422
+    assert (
+        client.patch(path + "/" + kg["id"], json={"classifier_code": None}).json()[
+            "classifier_code"
+        ]
+        is None
+    )
+    client.patch(path + "/" + kg["id"], json={"active": False})
+    active = client.get(path, params={"dimension": "MASS", "active": True}).json()
+    assert active["total"] == 1
+    assert active["items"][0]["base_unit"]["active"] is False
+
+
+def test_product_page_search_counts_and_reference_summaries(client):
+    category, unit = _create_foundation(client)
+    products = []
+    for index in range(3):
+        response = client.post(
+            "/api/catalog/products",
+            json={
+                "code": f"product-{index}",
+                "name": f"Item {index}",
+                "category_id": category["id"],
+                "storage_unit_id": unit["id"],
+            },
+        )
+        assert response.status_code == 201
+        products.append(response.json())
+    assert (
+        client.patch(
+            f"/api/catalog/products/{products[2]['id']}", json={"active": False}
+        ).status_code
+        == 200
+    )
+    page = client.get(
+        "/api/catalog/products", params={"active": True, "limit": 1, "offset": 1}
+    ).json()
+    assert page["total"] == 2
+    assert len(page["items"]) == 1
+    assert page["items"][0]["category"]["name"] == category["name"]
+    assert page["items"][0]["storage_unit"]["symbol"] == unit["symbol"]
+    assert client.get("/api/catalog/products", params={"q": "product-0"}).json()["total"] == 1
+    assert (
+        client.get(
+            "/api/catalog/products", params={"q": "Item", "category_id": str(uuid4())}
+        ).json()["total"]
+        == 0
+    )
+    barcode = client.post(
+        f"/api/catalog/products/{products[0]['id']}/barcodes", json={"value": "1234567890123"}
+    ).json()
+    assert client.get("/api/catalog/products", params={"q": "1234567890123"}).json()["total"] == 1
+    client.patch(
+        f"/api/catalog/products/{products[0]['id']}/barcodes/{barcode['id']}",
+        json={"active": False},
+    )
+    assert client.get("/api/catalog/products", params={"q": "1234567890123"}).json()["total"] == 0
+    assert client.get("/api/catalog/products", params={"q": "product-%"}).json()["total"] == 0
+    assert client.get("/api/catalog/products", params={"offset": 10}).json() == {
+        "items": [],
+        "total": 3,
+    }
+
+
+def test_package_set_selector_search_is_bounded_and_escapes_wildcards(client):
+    for code, name in [("boxes", "Boxes"), ("bottles", "Bottles")]:
+        assert (
+            client.post("/api/catalog/package-sets", json={"code": code, "name": name}).status_code
+            == 201
+        )
+    assert [
+        item["code"]
+        for item in client.get(
+            "/api/catalog/package-sets", params={"q": "boxes", "active": True, "limit": 25}
+        ).json()
+    ] == ["BOXES"]
+    assert client.get("/api/catalog/package-sets", params={"q": "%"}).json() == []
+
+
+def test_barcode_edit_value_uniqueness_package_clear_and_product_ownership(client):
+    category, unit = _create_foundation(client)
+
+    def create_product(code):
+        return client.post(
+            "/api/catalog/products",
+            json={
+                "code": code,
+                "name": code,
+                "category_id": category["id"],
+                "storage_unit_id": unit["id"],
+            },
+        ).json()
+
+    product = create_product("barcode-owner")
+    other = create_product("other-owner")
+    path = f"/api/catalog/products/{product['id']}/barcodes"
+    first = client.post(path, json={"value": "123"}).json()
+    client.post(path, json={"value": "456"})
+    item_path = f"{path}/{first['id']}"
+    response = client.patch(item_path, json={"value": " 789 ", "package_id": None})
+    assert response.status_code == 200
+    assert response.json()["value"] == "789"
+    assert response.json()["package_id"] is None
+    assert response.json()["active"] is True
+    assert client.patch(item_path, json={"value": "456"}).status_code == 409
+    assert client.patch(item_path, json={"value": "   "}).status_code == 422
+    assert (
+        client.patch(
+            f"/api/catalog/products/{other['id']}/barcodes/{first['id']}", json={"value": "new"}
+        ).status_code
+        == 404
+    )
+    assert client.get(path).json()[0]["product_id"] == product["id"]
+    assert client.patch(item_path, json={"active": False}).status_code == 200
+    assert client.patch(item_path, json={"value": "990"}).json()["active"] is False
+    assert client.patch(item_path, json={"active": True}).status_code == 200
+    client.patch(f"/api/catalog/products/{product['id']}", json={"active": False})
+    assert client.patch(item_path, json={"value": "991"}).status_code == 422
+    assert client.patch(item_path, json={"active": False}).status_code == 200

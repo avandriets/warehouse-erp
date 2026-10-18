@@ -40,7 +40,6 @@ class ValueUpsert(BaseModel):
     scope_type: SettingScope
     scope_id: UUID | None = None
     value: Any
-    expected_version: int | None = Field(default=None, ge=1)
 
 
 class ValueResponse(BaseModel):

@@ -10,8 +10,17 @@ class WarehouseRepository(Protocol):
     def get(self, item_id: UUID) -> Warehouse | None: ...
     def get_by_code(self, code: str) -> Warehouse | None: ...
     def list(
-        self, *, active: bool | None, allowed_ids: frozenset[UUID] | None, limit: int, offset: int
+        self,
+        *,
+        active: bool | None,
+        allowed_ids: frozenset[UUID] | None,
+        limit: int,
+        offset: int,
+        q: str | None = None,
     ) -> list[Warehouse]: ...
+    def count(
+        self, *, active: bool | None, allowed_ids: frozenset[UUID] | None, q: str | None
+    ) -> int: ...
 
 
 class LocationRepository(Protocol):

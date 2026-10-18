@@ -137,27 +137,25 @@ def test_settings_type_validation_scope_precedence_and_versions(client: TestClie
         ).json()["value"]
         == 40
     )
-    stale = client.put(
+    first_update = client.put(
         "/api/settings/definitions/custom.reorder_point/values",
         json={
             "scope_type": "PRODUCT",
             "scope_id": product_id,
             "value": 60,
-            "expected_version": 2,
         },
     )
-    assert stale.status_code == 409
+    assert first_update.status_code == 200, first_update.text
     changed = client.put(
         "/api/settings/definitions/custom.reorder_point/values",
         json={
             "scope_type": "PRODUCT",
             "scope_id": product_id,
             "value": 60,
-            "expected_version": 1,
         },
     )
     assert changed.status_code == 200, changed.text
-    assert changed.json()["version"] == 2
+    assert changed.json()["version"] == 3
     assert client.get(path).json()["value"] == 60
     auto_category = client.get(
         "/api/settings/resolve/custom.reorder_point"

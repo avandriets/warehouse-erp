@@ -53,7 +53,7 @@ from FIFO/FEFO requires sending `issue_strategy: "MANUAL"` in the same request.
 
 Editing policy fields requires global `settings.manage` in addition to the existing warehouse
 management grant. Operational warehouse management alone cannot edit accounting policy.
-The admin application edits these fields; the warehouse application displays them read-only.
+The warehouse card edits these fields when both settings and warehouse management permissions are granted; other warehouse managers see read-only policy values.
 
 `WarehouseInventoryPolicy` provides domain checks for expiry-required Products and transfers
 between matching tracking modes. Stock posting does not exist yet: enforcement on stock,
@@ -73,3 +73,5 @@ it cannot translate subsequently configured Warehouse policies back into Product
 Warehouse create, read and update also expose `address_storage_enabled` (default false).
 Explicit changes require `settings.manage` alongside warehouse management permission.
 The field is persisted independently of the location directory.
+
+Warehouse lists return `{ items, total, can_create }`, support code/name `q` search and active-state filters, and include per-row `can_manage`. Counts apply the same scoped read grants and filters as rows. Warehouse detail reads include `can_manage` too; capabilities describe the current actor and are not accepted as mutation fields. The general-settings list keeps its existing array contract. The warehouse card may include policy fields only for actors with settings management permission. Metadata-only writes omit those fields.

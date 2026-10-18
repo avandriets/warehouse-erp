@@ -35,21 +35,19 @@ def test_settings_mutations_read_current_versions_after_old_snapshot(session_fac
             original = service.section("enterprise")
             barrier.wait(timeout=30)
             try:
-                service.update(
-                    "enterprise", original.id, {"legal_name": name}, original.version, ADMIN_USER_ID
-                )
+                service.update("enterprise", original.id, {"legal_name": name}, ADMIN_USER_ID)
                 return "saved"
             except ConflictError:
                 return "conflict"
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         outcomes = list(executor.map(edit, ["One", "Two"]))
-    assert sorted(outcomes) == ["conflict", "saved"]
+    assert outcomes == ["saved", "saved"]
     with session_factory() as session:
         saved = ConfigurationService(SqlAlchemyConfigurationUnitOfWork(session)).section(
             "enterprise"
         )
-        assert saved.version == 2
+        assert saved.version == 3
         assert saved.legal_name in {"One", "Two"}
 
 
@@ -68,7 +66,6 @@ def test_cost_and_negative_stock_changes_cannot_race(session_factory):
                         "accounting",
                         accounting.id,
                         {"cost_accounting_enabled": True},
-                        1,
                         ADMIN_USER_ID,
                     )
                 else:
@@ -121,7 +118,7 @@ def test_product_vat_default_round_trip_and_archive_protection(session_factory):
         )
         assert catalog.get_product(product.id).default_vat_rate_id == vat.id
         try:
-            configuration.update("vat-rates", vat.id, {"active": False}, 1, ADMIN_USER_ID)
+            configuration.update("vat-rates", vat.id, {"active": False}, ADMIN_USER_ID)
         except ConflictError:
             session.rollback()
         else:
@@ -130,7 +127,7 @@ def test_product_vat_default_round_trip_and_archive_protection(session_factory):
             product.id, UpdateProduct(default_vat_rate_id=None, default_vat_rate_id_set=True)
         )
         assert catalog.get_product(product.id).default_vat_rate_id is None
-        configuration.update("vat-rates", vat.id, {"active": False}, 1, ADMIN_USER_ID)
+        configuration.update("vat-rates", vat.id, {"active": False}, ADMIN_USER_ID)
 
 
 def test_default_warehouse_falls_back_when_access_is_revoked(client, session_factory):

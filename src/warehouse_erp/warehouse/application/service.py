@@ -62,6 +62,20 @@ class WarehouseService:
             active=active, allowed_ids=allowed_ids, limit=limit, offset=offset
         )
 
+    def list_warehouses_page(
+        self,
+        *,
+        active: bool | None,
+        allowed_ids: frozenset[UUID] | None,
+        limit: int,
+        offset: int,
+        q: str | None,
+    ) -> tuple[list[Warehouse], int]:
+        filters = dict(active=active, allowed_ids=allowed_ids, q=q)
+        return self.uow.warehouses.list(
+            limit=limit, offset=offset, **filters
+        ), self.uow.warehouses.count(**filters)
+
     def update_warehouse(
         self,
         warehouse_id: UUID,

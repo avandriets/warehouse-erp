@@ -19,18 +19,16 @@ All reads require `settings.read`; all writes require `settings.manage`.
 | Fixed choices | `GET /api/settings/options` | Fixed system values |
 | Enterprise/accounting history | `GET /api/settings/history/{section}` | Audit entries are immutable |
 
-Enterprise, accounting and numbering PATCH bodies contain **only changed fields** plus
-`expected_version`, obtained from GET. Warehouse-policy PATCH uses the existing warehouse
+Enterprise, accounting and numbering PATCH bodies contain **only changed fields**. No client-supplied version is required. Warehouse-policy PATCH uses the existing warehouse
 contract without a version field and accepts only tracking/allocation/address-storage fields;
 master-data name/activation edits belong to `/api/warehouses`. Warehouse settings also enforce
 warehouse read/manage permissions (including scoped grants).
-A stale version returns `409`. Omitted fields stay unchanged. Explicit null clears nullable
+Omitted fields stay unchanged. Explicit null clears nullable
 fields; nonnullable fields reject null. Unknown fields are rejected. Default section records
 and one numbering rule per document type are initialized by the migration.
 
 ```json
 {
-  "expected_version": 1,
   "legal_name": "Example SL",
   "display_name": "Example",
   "tax_identifier": "EX123",
@@ -88,7 +86,7 @@ Each directory supports these paths under `/api/reference-data/{directory}`:
 - `POST /`: create; code and name are required;
 - `GET /`: list with `q`, `active`, `limit` (1–100), `offset`;
 - `GET /{id}`: read one record;
-- `PATCH /{id}`: edit/archive with `expected_version`;
+- `PATCH /{id}`: edit/archive with a partial field payload;
 - `GET /{id}/history`: audit before/after, actor, timestamp;
 - `POST /duplicate-check`: candidate create payload; returns similar existing records;
 - `GET /export`: paginated JSON records with internal UUIDs and external identifiers;
@@ -142,7 +140,7 @@ before applying. Import parent definitions before their analytic values.
 
 An explicit `id` preserves a supplied UUID on creation. Source versions are ignored when restoring a previously absent UUID; its local version starts at 1.
 Existing records are updated only by
-that UUID, with `expected_version` (or an exported `version`). Names and codes never silently
+that UUID, without a version precondition. Exported version metadata is ignored. Names and codes never silently
 select an existing record for overwrite. Updating rows contain a full create-shaped record;
 exported audit fields are ignored and cannot replace ERP audit identities. Referenced UUIDs must
 already exist. Export is paginated; advance offset until an empty page is returned.
@@ -182,9 +180,13 @@ schema. No migration is automatically run on application startup.
 Currencies list now returns `{ items, total }`. The accounting currency remains `AccountingSettings.currency_id`.
 
 - `GET /api/reference-data/currency-rates`: selected base currency, accounting settings version, and latest saved batch for that base (or null).
-- `PATCH /api/reference-data/currency-rates/base-currency`: `{ currency_id, expected_version }`; uses the existing accounting settings validation and audit.
-- `POST /api/reference-data/currency-rates/load`: `{ base_currency_id, expected_version }`; manually downloads rates for active currency records from `https://api.frankfurter.dev/v2/rates`.
+- `PATCH /api/reference-data/currency-rates/base-currency`: `{ currency_id }`; uses the existing accounting settings validation and audit.
+- `POST /api/reference-data/currency-rates/load`: `{ base_currency_id }`; manually downloads rates for active currency records from `https://api.frankfurter.dev/v2/rates`.
 
 Reads require `settings.read`; changes/imports require `settings.manage`. A rate is quote currency units per **one base currency unit**. Every download preserves its exact decimal rates, individual observation dates, provider, fetch timestamp, actor, base id/code, and missing currency codes in a new immutable snapshot. Unsupported quotes are listed; empty/malformed/provider-failure responses do not replace saved data. Network I/O occurs before acquiring the configuration guard; settings version and active currency codes are checked again under the guard before the batch is committed. Reference rates do not recalculate monetary documents or stock valuation.
 
 Apply Alembic revision `20261011_0010` before using rate endpoints. No external API key or additional scheduled job is needed.
+
+Counterparties list returns `{ items, total }`, including code/name and tax/registration identifier search with the same active filter for both rows and total. Multiple roles belong to one record; duplicate-check matches are warnings that may be reviewed and accepted.
+
+Updates apply the supplied fields to the current record; later successful writes replace earlier values for those fields. Record versions remain server-owned audit metadata and are not optimistic edit locks. Business reference checks, permissions, transaction guards and accounting locks still apply.

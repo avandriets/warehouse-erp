@@ -145,7 +145,6 @@ class SettingsService:
         scope_id: UUID | None,
         value: Any,
         actor_id: UUID,
-        expected_version: int | None = None,
     ) -> SettingValue:
         definition = self.get_definition(key)
         if definition.key == SettingsKey.NEGATIVE_STOCK_ALLOWED:
@@ -159,8 +158,6 @@ class SettingsService:
         validated = canonical_value(value, definition.value_type, definition.options)
         existing = self.uow.values.get(definition.id, scope_type, scope_id)
         if existing is None:
-            if expected_version is not None:
-                raise ConflictError("Setting version does not match")
             item = SettingValue(
                 definition_id=definition.id,
                 scope_type=scope_type,
@@ -170,8 +167,6 @@ class SettingsService:
             )
             self.uow.values.add(item)
         else:
-            if expected_version is None or existing.version != expected_version:
-                raise ConflictError("Setting version does not match")
             item = SettingValue(
                 id=existing.id,
                 definition_id=existing.definition_id,
@@ -182,8 +177,7 @@ class SettingsService:
                 updated_at=utc_now(),
                 updated_by=actor_id,
             )
-            if not self.uow.values.save(item, expected_version):
-                raise ConflictError("Setting was changed concurrently")
+            self.uow.values.save(item)
         self.uow.commit()
         self.cache.invalidate()
         return item

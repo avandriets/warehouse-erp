@@ -30,11 +30,9 @@ class ExternalMappingRequest(Payload):
 
 
 class UpdatePayload(Payload):
-    expected_version: int = Field(ge=1)
-
     @model_validator(mode="after")
     def reject_nulls(self):
-        for name in self.model_fields_set - {"expected_version"}:
+        for name in self.model_fields_set:
             if getattr(self, name) is None and name not in self.nullable_fields:
                 raise ValueError(f"{name} cannot be null")
         return self
@@ -104,12 +102,10 @@ class CurrencyRatesOverviewResponse(Payload):
 
 class CurrencyBaseUpdate(Payload):
     currency_id: UUID
-    expected_version: int = Field(ge=1)
 
 
 class CurrencyRatesLoad(Payload):
     base_currency_id: UUID
-    expected_version: int = Field(ge=1)
 
 
 class VatRateCreate(Payload):
@@ -130,6 +126,11 @@ class VatRateUpdate(UpdatePayload):
 
 class VatRateResponse(VatRateCreate, RecordResponse):
     pass
+
+
+class VatRatePageResponse(Payload):
+    items: list[VatRateResponse]
+    total: int = Field(ge=0)
 
 
 class StorageAnalyticCreate(Payload):
@@ -214,6 +215,11 @@ class CounterpartyUpdate(UpdatePayload):
 
 class CounterpartyResponse(CounterpartyCreate, RecordResponse):
     pass
+
+
+class CounterpartyPageResponse(Payload):
+    items: list[CounterpartyResponse]
+    total: int = Field(ge=0)
 
 
 class PriceTypeCreate(Payload):

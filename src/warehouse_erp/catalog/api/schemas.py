@@ -13,6 +13,8 @@ from warehouse_erp.catalog.domain.entities import (
 
 
 class CategoryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     code: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=255)
     parent_id: UUID | None = None
@@ -20,6 +22,8 @@ class CategoryCreate(BaseModel):
 
 
 class CategoryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(default=None, min_length=1, max_length=255)
     parent_id: UUID | None = None
     description: str | None = None
@@ -39,7 +43,28 @@ class CategoryResponse(BaseModel):
     updated_at: datetime
 
 
+class CategoryReference(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    code: str
+    name: str
+    active: bool
+
+
+class CategoryListItemResponse(CategoryResponse):
+    parent: CategoryReference | None = None
+
+
+class CategoryPageResponse(BaseModel):
+    items: list[CategoryListItemResponse]
+    ancestors: list[CategoryReference] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
 class UnitCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     code: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=255)
     symbol: str = Field(min_length=1, max_length=32)
@@ -52,6 +77,8 @@ class UnitCreate(BaseModel):
 
 
 class UnitUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(default=None, min_length=1, max_length=255)
     symbol: str | None = Field(default=None, min_length=1, max_length=32)
     dimension: UnitDimension | None = None
@@ -77,6 +104,26 @@ class UnitResponse(BaseModel):
     active: bool
     created_at: datetime
     updated_at: datetime
+
+
+class UnitReference(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    code: str
+    name: str
+    symbol: str
+    dimension: UnitDimension
+    active: bool
+
+
+class UnitListItemResponse(UnitResponse):
+    base_unit: UnitReference | None = None
+
+
+class UnitPageResponse(BaseModel):
+    items: list[UnitListItemResponse]
+    total: int = Field(ge=0)
 
 
 class PackageSetCreate(BaseModel):
@@ -152,6 +199,7 @@ class ProductMeasurementUpdate(BaseModel):
 
 
 class ProductMeasurementResponse(ProductMeasurementCreate):
+    unit: UnitReference | None = None
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     product_id: UUID
@@ -166,7 +214,10 @@ class ProductBarcodeCreate(BaseModel):
 
 
 class ProductBarcodeUpdate(BaseModel):
-    active: bool
+    model_config = ConfigDict(extra="forbid")
+    active: bool | None = None
+    value: str | None = Field(default=None, min_length=1, max_length=128)
+    package_id: UUID | None = None
 
 
 class ProductBarcodeResponse(ProductBarcodeCreate):
@@ -250,3 +301,13 @@ class ProductResponse(BaseModel):
     active: bool
     created_at: datetime
     updated_at: datetime
+
+
+class ProductListItemResponse(ProductResponse):
+    category: CategoryReference | None = None
+    storage_unit: UnitReference | None = None
+
+
+class ProductPageResponse(BaseModel):
+    items: list[ProductListItemResponse]
+    total: int = Field(ge=0)

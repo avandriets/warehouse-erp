@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -129,6 +129,67 @@ class SqlAlchemyCategoryRepository:
         model = self.session.scalar(select(CategoryModel).where(CategoryModel.code == code))
         return _category(model) if model else None
 
+    def get_many(self, category_ids: set[UUID]) -> list[Category]:
+        if not category_ids:
+            return []
+        rows = self.session.scalars(
+            select(CategoryModel).where(
+                CategoryModel.id.in_([str(value) for value in category_ids])
+            )
+        )
+        return [_category(row) for row in rows]
+
+    def ancestors(self, category_id: UUID) -> list[Category]:
+        path = (
+            select(CategoryModel.id, CategoryModel.parent_id, literal(0).label("depth"))
+            .where(CategoryModel.id == str(category_id))
+            .cte("category_path", recursive=True)
+        )
+        path = path.union_all(
+            select(
+                CategoryModel.id, CategoryModel.parent_id, (path.c.depth + 1).label("depth")
+            ).join(path, CategoryModel.id == path.c.parent_id)
+        )
+        rows = self.session.scalars(
+            select(CategoryModel)
+            .join(path, CategoryModel.id == path.c.id)
+            .order_by(path.c.depth.desc())
+        )
+        return [_category(row) for row in rows]
+
+    def _filtered_query(
+        self,
+        *,
+        active: bool | None,
+        parent_id: UUID | None,
+        root_only: bool,
+        q: str | None,
+        exclude_subtree_id: UUID | None,
+    ):
+        statement = _with_filters(select(CategoryModel), CategoryModel, active=active)
+        if parent_id is not None:
+            statement = statement.where(CategoryModel.parent_id == str(parent_id))
+        elif root_only:
+            statement = statement.where(CategoryModel.parent_id.is_(None))
+        if q and q.strip():
+            statement = statement.where(
+                or_(
+                    CategoryModel.code.contains(q.strip(), autoescape=True),
+                    CategoryModel.name.contains(q.strip(), autoescape=True),
+                )
+            )
+        if exclude_subtree_id is not None:
+            subtree = (
+                select(CategoryModel.id)
+                .where(CategoryModel.id == str(exclude_subtree_id))
+                .cte("excluded_categories", recursive=True)
+            )
+            subtree = subtree.union_all(
+                select(CategoryModel.id).join(subtree, CategoryModel.parent_id == subtree.c.id)
+            )
+            statement = statement.where(CategoryModel.id.not_in(select(subtree.c.id)))
+        return statement
+
     def list(
         self,
         *,
@@ -137,15 +198,38 @@ class SqlAlchemyCategoryRepository:
         active: bool | None,
         parent_id: UUID | None,
         root_only: bool,
+        q: str | None = None,
+        exclude_subtree_id: UUID | None = None,
     ) -> list[Category]:
-        statement = select(CategoryModel).order_by(CategoryModel.name, CategoryModel.id)
-        statement = _with_filters(statement, CategoryModel, active=active)
-        if parent_id is not None:
-            statement = statement.where(CategoryModel.parent_id == str(parent_id))
-        elif root_only:
-            statement = statement.where(CategoryModel.parent_id.is_(None))
-        rows = self.session.scalars(statement.offset(offset).limit(limit))
-        return [_category(row) for row in rows]
+        statement = self._filtered_query(
+            active=active,
+            parent_id=parent_id,
+            root_only=root_only,
+            q=q,
+            exclude_subtree_id=exclude_subtree_id,
+        )
+        statement = statement.order_by(CategoryModel.name, CategoryModel.id)
+        return [
+            _category(row) for row in self.session.scalars(statement.offset(offset).limit(limit))
+        ]
+
+    def count(
+        self,
+        *,
+        active: bool | None,
+        parent_id: UUID | None,
+        root_only: bool,
+        q: str | None = None,
+        exclude_subtree_id: UUID | None = None,
+    ) -> int:
+        query = self._filtered_query(
+            active=active,
+            parent_id=parent_id,
+            root_only=root_only,
+            q=q,
+            exclude_subtree_id=exclude_subtree_id,
+        )
+        return self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
 
     @staticmethod
     def _model(category: Category) -> CategoryModel:
@@ -179,10 +263,71 @@ class SqlAlchemyUnitRepository:
         model = self.session.scalar(select(UnitModel).where(UnitModel.code == code))
         return _unit(model) if model else None
 
-    def list(self, *, limit: int, offset: int, active: bool | None) -> list[Unit]:
-        statement = select(UnitModel).order_by(UnitModel.name, UnitModel.id)
-        statement = _with_filters(statement, UnitModel, active=active)
+    def _filtered_query(
+        self,
+        *,
+        active: bool | None,
+        q: str | None,
+        dimension: UnitDimension | None,
+        root_only: bool,
+    ):
+        statement = _with_filters(select(UnitModel), UnitModel, active=active)
+        if dimension is not None:
+            statement = statement.where(UnitModel.dimension == dimension.value)
+        if root_only:
+            statement = statement.where(UnitModel.base_unit_id.is_(None))
+        if q and q.strip():
+            statement = statement.where(
+                or_(
+                    *(
+                        column.contains(q.strip(), autoescape=True)
+                        for column in (
+                            UnitModel.code,
+                            UnitModel.name,
+                            UnitModel.symbol,
+                            UnitModel.classifier_code,
+                        )
+                    )
+                )
+            )
+        return statement
+
+    def list(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        active: bool | None,
+        q: str | None = None,
+        dimension: UnitDimension | None = None,
+        root_only: bool = False,
+    ) -> list[Unit]:
+        statement = self._filtered_query(
+            active=active, q=q, dimension=dimension, root_only=root_only
+        )
+        statement = statement.order_by(UnitModel.name, UnitModel.id)
         return [_unit(row) for row in self.session.scalars(statement.offset(offset).limit(limit))]
+
+    def count(
+        self,
+        *,
+        active: bool | None,
+        q: str | None,
+        dimension: UnitDimension | None,
+        root_only: bool,
+    ) -> int:
+        query = self._filtered_query(active=active, q=q, dimension=dimension, root_only=root_only)
+        return self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+
+    def get_many(self, unit_ids: set[UUID]) -> list[Unit]:
+        if not unit_ids:
+            return []
+        return [
+            _unit(row)
+            for row in self.session.scalars(
+                select(UnitModel).where(UnitModel.id.in_([str(value) for value in unit_ids]))
+            )
+        ]
 
     @staticmethod
     def _model(unit: Unit) -> UnitModel:
@@ -267,15 +412,49 @@ class SqlAlchemyProductRepository:
             )
         ]
 
-    def list(
-        self, *, limit: int, offset: int, active: bool | None, category_id: UUID | None
-    ) -> list[Product]:
-        statement = select(ProductModel).order_by(ProductModel.name, ProductModel.id)
-        statement = _with_filters(statement, ProductModel, active=active)
+    def _filtered_query(self, *, active: bool | None, category_id: UUID | None, q: str | None):
+        statement = _with_filters(select(ProductModel), ProductModel, active=active)
         if category_id is not None:
             statement = statement.where(ProductModel.category_id == str(category_id))
-        rows = self.session.scalars(statement.offset(offset).limit(limit))
-        return [_product(row) for row in rows]
+        if q and q.strip():
+            query = q.strip()
+            barcode_match = (
+                select(ProductBarcodeModel.id)
+                .where(
+                    ProductBarcodeModel.product_id == ProductModel.id,
+                    ProductBarcodeModel.active.is_(True),
+                    ProductBarcodeModel.value == query,
+                )
+                .exists()
+            )
+            statement = statement.where(
+                or_(
+                    ProductModel.code.contains(query, autoescape=True),
+                    ProductModel.name.contains(query, autoescape=True),
+                    barcode_match,
+                )
+            )
+        return statement
+
+    def list(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        active: bool | None,
+        category_id: UUID | None,
+        q: str | None = None,
+    ) -> list[Product]:
+        statement = self._filtered_query(active=active, category_id=category_id, q=q).order_by(
+            ProductModel.name, ProductModel.id
+        )
+        return [
+            _product(row) for row in self.session.scalars(statement.offset(offset).limit(limit))
+        ]
+
+    def count(self, *, active: bool | None, category_id: UUID | None, q: str | None) -> int:
+        statement = self._filtered_query(active=active, category_id=category_id, q=q)
+        return self.session.scalar(select(func.count()).select_from(statement.subquery())) or 0
 
     @staticmethod
     def _model(product: Product) -> ProductModel:
@@ -385,12 +564,21 @@ class SqlAlchemyPackageSetRepository:
             select(PackageSetModel.id).where(PackageSetModel.id == str(item_id)).with_for_update()
         ).one()
 
-    def list(self, *, limit: int, offset: int, active: bool | None) -> list[PackageSet]:
+    def list(
+        self, *, limit: int, offset: int, active: bool | None, q: str | None = None
+    ) -> list[PackageSet]:
         statement = _with_filters(
             select(PackageSetModel).order_by(PackageSetModel.name, PackageSetModel.id),
             PackageSetModel,
             active=active,
         )
+        if q and q.strip():
+            statement = statement.where(
+                or_(
+                    PackageSetModel.code.contains(q.strip(), autoescape=True),
+                    PackageSetModel.name.contains(q.strip(), autoescape=True),
+                )
+            )
         return [
             _package_set(row) for row in self.session.scalars(statement.offset(offset).limit(limit))
         ]

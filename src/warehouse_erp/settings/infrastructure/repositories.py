@@ -151,12 +151,11 @@ class SqlAlchemySettingValueRepository:
             )
         )
 
-    def save(self, item: SettingValue, expected_version: int) -> bool:
-        result = self.session.execute(
+    def save(self, item: SettingValue) -> None:
+        self.session.execute(
             update(SettingValueModel)
             .where(
                 SettingValueModel.id == str(item.id),
-                SettingValueModel.version == expected_version,
             )
             .values(
                 value=item.value,
@@ -165,7 +164,6 @@ class SqlAlchemySettingValueRepository:
                 updated_by=str(item.updated_by),
             )
         )
-        return result.rowcount == 1
 
     def get(
         self, definition_id: UUID, scope_type: SettingScope, scope_id: UUID | None

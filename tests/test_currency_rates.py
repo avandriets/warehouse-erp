@@ -111,9 +111,26 @@ def test_base_change_during_download_cannot_save_a_batch():
     provider = Mock(source="test")
     provider.latest.return_value = (rate(),)
     with pytest.raises(ConflictError):
-        CurrencyRatesService(uow, provider).load(eur.id, 1, uuid4())
+        CurrencyRatesService(uow, provider).load(eur.id, uuid4())
     uow.records.save_currency_rates.assert_not_called()
     uow.commit.assert_not_called()
+
+
+def test_unrelated_accounting_edit_does_not_reject_rate_download():
+    eur = Currency(code="EUR", name="Euro", symbol="€")
+    usd = Currency(code="USD", name="Dollar", symbol="$")
+    settings = AccountingSettings(id=settings_id("accounting"), currency_id=eur.id)
+    uow = Mock()
+    uow.records.get.side_effect = [settings, eur, replace(settings, version=2), eur]
+    uow.records.active_currencies.return_value = [eur, usd]
+    uow.records.latest_currency_rates.return_value = None
+    provider = Mock(source="test")
+    provider.latest.return_value = (rate(),)
+    result = CurrencyRatesService(uow, provider).load(eur.id, uuid4())
+    assert result.base_currency.id == eur.id
+    assert result.settings_version == 2
+    uow.records.save_currency_rates.assert_called_once()
+    uow.commit.assert_called_once()
 
 
 def test_currency_rates_api_persists_snapshots_and_preserves_them_on_failure(
@@ -136,14 +153,12 @@ def test_currency_rates_api_persists_snapshots_and_preserves_them_on_failure(
         return response.json()
 
     eur, usd, missing = create("EUR", "€"), create("USD", "$"), create("AAA", "A")
-    selected = client.patch(
-        path + "/base-currency", json={"currency_id": eur["id"], "expected_version": 1}
-    )
+    selected = client.patch(path + "/base-currency", json={"currency_id": eur["id"]})
     assert selected.status_code == 200, selected.text
     assert selected.json()["settings_version"] == 2
     assert client.get("/api/settings/accounting").json()["currency_id"] == eur["id"]
-    request = {"base_currency_id": eur["id"], "expected_version": 2}
-    assert client.post(path + "/load", json={**request, "expected_version": 1}).status_code == 409
+    request = {"base_currency_id": eur["id"]}
+    assert client.post(path + "/load", json={"base_currency_id": usd["id"]}).status_code == 409
     provider.latest.assert_not_called()
     loaded = client.post(path + "/load", json=request)
     assert loaded.status_code == 200, loaded.text
@@ -161,7 +176,7 @@ def test_currency_rates_api_persists_snapshots_and_preserves_them_on_failure(
     assert (
         client.patch(
             "/api/reference-data/currencies/" + eur["id"],
-            json={"active": False, "expected_version": 1},
+            json={"active": False},
         ).status_code
         == 409
     )
@@ -169,14 +184,10 @@ def test_currency_rates_api_persists_snapshots_and_preserves_them_on_failure(
     assert client.post(path + "/load", json=request).status_code == 200
     with session_factory() as session:
         assert session.scalar(select(func.count()).select_from(CurrencyRateBatchModel)) == 2
-    changed = client.patch(
-        path + "/base-currency", json={"currency_id": usd["id"], "expected_version": 2}
-    )
+    changed = client.patch(path + "/base-currency", json={"currency_id": usd["id"]})
     assert changed.status_code == 200
     assert changed.json()["batch"] is None
-    back = client.patch(
-        path + "/base-currency", json={"currency_id": eur["id"], "expected_version": 3}
-    )
+    back = client.patch(path + "/base-currency", json={"currency_id": eur["id"]})
     assert back.status_code == 200
     assert back.json()["batch"]["base_currency_id"] == eur["id"]
     assert client.get("/api/reference-data/currencies", params={"limit": 1}).json()["total"] == 3
@@ -186,15 +197,5 @@ def test_currency_rates_api_persists_snapshots_and_preserves_them_on_failure(
         grants=tuple(grant for grant in user.grants if grant.permission_code != "settings.manage"),
     )
     assert client.get(path).status_code == 200
-    assert (
-        client.post(
-            path + "/load", json={"base_currency_id": eur["id"], "expected_version": 4}
-        ).status_code
-        == 403
-    )
-    assert (
-        client.patch(
-            path + "/base-currency", json={"currency_id": usd["id"], "expected_version": 4}
-        ).status_code
-        == 403
-    )
+    assert client.post(path + "/load", json={"base_currency_id": eur["id"]}).status_code == 403
+    assert client.patch(path + "/base-currency", json={"currency_id": usd["id"]}).status_code == 403

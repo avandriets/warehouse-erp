@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from threading import Barrier
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
@@ -135,6 +135,11 @@ def test_package_barcode_blocks_detachment_and_invalid_reactivation(client: Test
     barcode = create(f"products/{product['id']}/barcodes", value="123456", package_id=package["id"])
     path = f"/api/catalog/products/{product['id']}"
     barcode_path = f"{path}/barcodes/{barcode['id']}"
+    cleared = client.patch(barcode_path, json={"package_id": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["package_id"] is None
+    assert client.patch(barcode_path, json={"package_id": package["id"]}).status_code == 200
+    assert client.patch(barcode_path, json={"package_id": str(uuid4())}).status_code == 404
     assert client.patch(path, json={"package_set_id": None}).status_code == 409
     assert client.get(path).json()["package_set_id"] == package_set["id"]
     assert client.patch(path, json={"package_set_id": package_set["id"]}).status_code == 200

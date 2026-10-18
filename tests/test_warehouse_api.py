@@ -116,7 +116,10 @@ def test_warehouse_scoped_permissions_filter_reads_and_writes(client: TestClient
     )
     listed = client.get("/api/warehouses")
     assert listed.status_code == 200
-    assert [item["id"] for item in listed.json()] == [first["id"]]
+    assert [item["id"] for item in listed.json()["items"]] == [first["id"]]
+    assert listed.json()["total"] == 1
+    assert listed.json()["can_create"] is False
+    assert listed.json()["items"][0]["can_manage"] is True
     assert client.get(f"/api/warehouses/{first['id']}").status_code == 200
     assert client.get(f"/api/warehouses/{second['id']}").status_code == 403
     assert (
@@ -208,3 +211,61 @@ def test_inventory_policy_edit_requires_settings_permission(client: TestClient) 
         ).status_code
         == 403
     )
+
+
+def test_warehouse_search_totals_and_management_capabilities_are_scoped(client):
+    from dataclasses import replace
+
+    first = _warehouse(client, "A")
+    second = _warehouse(client, "B")
+    third = _warehouse(client, "C")
+    client.patch("/api/warehouses/" + third["id"], json={"active": False})
+    page = client.get(
+        "/api/warehouses", params={"limit": 1, "q": "warehouse", "active": True}
+    ).json()
+    assert page["total"] == 2
+    assert page["items"][0]["id"] == first["id"]
+    assert page["can_create"] is True
+    assert (
+        client.get("/api/warehouses", params={"limit": 1, "offset": 1, "active": True}).json()[
+            "items"
+        ][0]["id"]
+        == second["id"]
+    )
+    actor = client.app.dependency_overrides[get_current_user]()
+    role_id = UUID("00000000-0000-0000-0000-000000000020")
+    grants = (
+        PermissionGrant(
+            permission_code="warehouse.read",
+            role_id=role_id,
+            scope_type=ScopeType.WAREHOUSE,
+            scope_id=UUID(first["id"]),
+        ),
+        PermissionGrant(
+            permission_code="warehouse.manage",
+            role_id=role_id,
+            scope_type=ScopeType.WAREHOUSE,
+            scope_id=UUID(first["id"]),
+        ),
+    )
+    client.app.dependency_overrides[get_current_user] = lambda: replace(actor, grants=grants)
+    scoped = client.get("/api/warehouses", params={"q": "warehouse"}).json()
+    assert scoped["total"] == 1
+    assert scoped["can_create"] is False
+    assert scoped["items"][0]["can_manage"] is True
+    assert client.get("/api/warehouses", params={"q": "B"}).json() == {
+        "items": [],
+        "total": 0,
+        "can_create": False,
+    }
+    beyond = client.get("/api/warehouses", params={"offset": 99}).json()
+    assert beyond["items"] == [] and beyond["total"] == 1
+    grants = (replace(grants[0], scope_type=ScopeType.GLOBAL, scope_id=None), grants[1])
+    client.app.dependency_overrides[get_current_user] = lambda: replace(actor, grants=grants)
+    all_rows = client.get("/api/warehouses").json()["items"]
+    assert {item["id"]: item["can_manage"] for item in all_rows} == {
+        first["id"]: True,
+        second["id"]: False,
+        third["id"]: False,
+    }
+    assert client.get("/api/warehouses/" + second["id"]).json()["can_manage"] is False

@@ -25,9 +25,7 @@ Category inheritance is currently exact-category only (not ancestor-category tra
 
 Writes require `settings.manage`, reads require `settings.read`. Warehouse-scoped overrides
 also require `warehouse.manage` for that warehouse; Product/Category overrides require
-`catalog.edit`. New overrides omit
-`expected_version`; updates must pass the version returned by the previous read. A stale version
-returns `409`. Every override stores `updated_by` and `updated_at`.
+`catalog.edit`. Creating and updating overrides use the same scope/value payload without client-supplied versions. Every override stores `updated_by` and `updated_at`.
 
 The built-in definition is `inventory.negative_stock_allowed` (boolean), with the scope
 precedence above. The old `inventory.default_issue_strategy` is retired; generic definitions
@@ -63,7 +61,7 @@ Example override for `inventory.negative_stock_allowed`:
 }
 ```
 
-If that override already exists, add `"expected_version": 1` (or the current version). The
+If that override already exists, the same request updates its value. The
 response includes the new version and audit identity.
 
 Enterprise/accounting sections, numbering and the new reference directories have explicit APIs;
