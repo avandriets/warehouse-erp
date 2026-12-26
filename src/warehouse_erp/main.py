@@ -11,6 +11,7 @@ from warehouse_erp.config import load_settings
 from warehouse_erp.configuration.api.router import router as configuration_router
 from warehouse_erp.configuration.domain.exchange_rates import ExchangeRateProviderError
 from warehouse_erp.database import is_database_unavailable
+from warehouse_erp.documents.api.router import router as documents_router
 from warehouse_erp.identity.api.router import router as identity_router
 from warehouse_erp.settings.api.router import router as settings_router
 from warehouse_erp.shared.errors import (
@@ -92,6 +93,7 @@ def create_app() -> FastAPI:
     application.include_router(settings_router, prefix="/api")
     application.include_router(configuration_router, prefix="/api")
     application.include_router(warehouse_router, prefix="/api")
+    application.include_router(documents_router, prefix="/api")
     return application
 
 

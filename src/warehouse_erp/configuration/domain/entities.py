@@ -34,6 +34,8 @@ class ValuationMethod(StrEnum):
 
 
 class DocumentType(StrEnum):
+    STOCK_RECEIPT = "STOCK_RECEIPT"
+    STOCK_WRITE_OFF = "STOCK_WRITE_OFF"
     INITIAL_RECEIPT = "INITIAL_RECEIPT"
     GOODS_RECEIPT = "GOODS_RECEIPT"
     GOODS_ISSUE = "GOODS_ISSUE"
@@ -229,7 +231,6 @@ class DocumentNumbering(Record):
     document_type: DocumentType
     prefix: str = ""
     numeric_width: int = 6
-    reset_annually: bool = True
 
     def __post_init__(self) -> None:
         super().__post_init__()

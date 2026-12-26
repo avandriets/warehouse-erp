@@ -73,6 +73,13 @@ Unavailable connections and exhausted pools return HTTP 503 with a generic messa
 Connection checks cannot prevent a disconnect during an active transaction; the API does not
 automatically replay writes after an uncertain commit. `/health` reports process liveness only.
 
+## Database migrations
+
+See [the migration guide](docs/development/migrations.md) for creating migrations from
+SQLAlchemy models or manually, reviewing and testing them, applying updates, checking
+versions, and rolling back. Commands use the project's `.venv/bin/alembic`; application
+migrations target `APP_DATABASE_URL`, while tests use only isolated `TEST_DATABASE_URL`.
+
 ## Authentication
 
 Auth0 authenticates API callers. Configure `AUTH0_DOMAIN` and `AUTH0_AUDIENCE` in `.env`;

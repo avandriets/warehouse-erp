@@ -13,6 +13,7 @@ from warehouse_erp.catalog.infrastructure import models  # noqa: F401
 from warehouse_erp.config import load_settings
 from warehouse_erp.configuration.infrastructure import models as configuration_models  # noqa: F401
 from warehouse_erp.database import Base, get_db_session
+from warehouse_erp.documents.infrastructure import models as document_models  # noqa: F401
 from warehouse_erp.identity.api.dependencies import get_current_identity, get_current_user
 from warehouse_erp.identity.domain.entities import (
     AuthenticatedIdentity,
@@ -44,6 +45,10 @@ def _drop_test_schema(engine):
     metadata = MetaData()
     metadata.reflect(engine)
     metadata.drop_all(engine)
+    for name in inspect(engine).get_sequence_names():
+        from sqlalchemy import Sequence
+
+        Sequence(name).drop(engine)
 
 
 ADMIN_USER_ID = UUID("00000000-0000-0000-0000-000000000001")
@@ -71,7 +76,7 @@ def _test_database_url(environment_variable: str) -> URL:
 def _require_empty_database(url: URL) -> None:
     engine = _test_engine(url)
     try:
-        tables = inspect(engine).get_table_names()
+        tables = inspect(engine).get_table_names() + inspect(engine).get_sequence_names()
         if tables:
             raise RuntimeError(
                 f"Test database {url.database} must be empty before tests: {', '.join(tables)}"

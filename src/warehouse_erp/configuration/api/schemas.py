@@ -344,14 +344,12 @@ class DocumentNumberingCreate(Payload):
     document_type: DocumentType
     prefix: str = ""
     numeric_width: int = 6
-    reset_annually: bool = True
 
 
 class DocumentNumberingUpdate(UpdatePayload):
     nullable_fields: ClassVar[set[str]] = set()
     prefix: str | None = None
     numeric_width: int | None = None
-    reset_annually: bool | None = None
 
 
 class DocumentNumberingResponse(DocumentNumberingCreate, RecordResponse):

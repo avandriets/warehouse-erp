@@ -146,7 +146,7 @@ def test_configuration_upgrade_preserves_existing_warehouse_and_unit(
         )
         assert (
             connection.execute(text("SELECT COUNT(*) FROM configuration_numbering")).scalar_one()
-            == 9
+            == 11
         )
     command.downgrade(config, "20261002_0008")
     assert "configuration_accounting" not in inspect(engine).get_table_names()

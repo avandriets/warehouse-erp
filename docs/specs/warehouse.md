@@ -193,11 +193,16 @@ Use this lifecycle for stock-affecting documents:
 ```text
 DRAFT -> POSTED -> REVERSED
    \-> CANCELLED
+
+Editable correction workflow:
+POSTED -> Unpost (compensating movements) -> DRAFT (new editable revision)
+       -> Save draft -> Post again
 ```
 
 Rules:
 
-- `DRAFT`: editable, produces no movements and affects no balance.
+- `DRAFT`: the current draft revision is editable and has no active stock effect. After
+  unposting, historical original and compensating movements remain in the ledger.
 - `POSTED`: validated and posted atomically; movements exist; normal editing and deletion are forbidden.
 - `CANCELLED`: an unposted document was abandoned; it produces no movements.
 - `REVERSED`: a previously posted document was neutralized by explicit compensating movements and an audit link to the reversal operation/document.
@@ -206,7 +211,297 @@ Rules:
 - Posting and reversal must be idempotent. Repeating the same command with the same idempotency key must not duplicate movements or batches.
 - Documents dated in a closed inventory period cannot be posted, edited, cancelled through movement deletion, or reversed into that closed period. Corrections must be posted in an open period with a reference to the original document.
 
+Save, Post, and Unpost are separate explicit application commands. Save accepts only DRAFT
+documents and never posts or unposts implicitly. To change a POSTED document, the user must
+first successfully Unpost, then Save the edited draft, then explicitly Post again. If any
+step fails, a previous successful step is not silently undone: a failed repost leaves a draft.
+The client cannot achieve these transitions by supplying a different status in a save payload.
+
+Unpost executes through the same internal posting engine: check authorization, period/date
+locks, available stock, valuation and idempotency, then append compensating movements and
+update totals atomically with the state transition. It may be rejected when removing receipt
+stock is no longer possible or another posting invariant would be violated. Never implement
+Unpost by deleting movements, resetting totals directly, or merely setting status to DRAFT.
+
+Before introducing Unpost, retain an immutable snapshot/revision of every posted header and
+its lines, with posting and reversal identities and audit actors/timestamps. Editing the new
+draft under the same document identity must not reinterpret historical movement or batch-origin
+references. Reposting creates a new posting identity/version without overwriting the earlier
+posting or reusing its successful idempotency command. This revises the earlier terminal-only
+reversal workflow while preserving immutability of posted revisions and ledger movements.
+
 If a simpler V1 uses `CANCELLED` to represent reversal, it must still create compensating movements and retain the complete audit trail. Prefer the explicit `REVERSED` state because it distinguishes an abandoned draft from a neutralized posting.
+
+### 4.4 Agreed first slice: capitalization and write-off drafts
+
+The first document implementation is developed incrementally, starting with domain
+models of drafts. Persistence and the draft API complete this vertical slice in subsequent
+steps; posting, ledger movements, totals, and stock effects are a separate next slice.
+Draft models alone are not a delivered document-management API.
+
+- Stock capitalization (Оприходование) and stock write-off (Списание) are used for opening
+  balances and manual inventory-count corrections. Supplier receipts and customer issues
+  remain distinct future workflows. A separate inventory-count document is not required
+  for this first slice; describe the operation in the comment, without an additional
+  opening-balance/inventory-count basis field.
+- Both headers contain UUID, document date, auto_number, number, author, warehouse, comment, and status.
+  Both also retain server-owned UTC `created_at` and `updated_at`, distinct from the business
+  document date. Preserve creation time; update modification time when the header or lines
+  change. Loading a saved document must restore stored timestamps, not generate new ones.
+  Write-off additionally requires a reason reference. The application must derive the author
+  from the authenticated user, not accept an arbitrary author from the client.
+- A complete domain document is composed of exactly two fields: a typed `header` and a
+  tuple of typed `lines`. Use StockReceiptDocument/StockWriteOffDocument with separate
+  StockReceiptHeader/StockWriteOffHeader classes inheriting BaseDocumentHeader. The wrapper
+  has no separate identity, status, or database table: those belong to its header. It validates
+  header/line types, line ownership and uniqueness across lines. Infrastructure repositories
+  will explicitly map ORM headers and their loaded relationships to these domain objects.
+- Document list queries return only header summaries, with filtering, deterministic ordering
+  and pagination; do not load line relationships or construct full domain documents for lists.
+  Getting a single document by UUID returns its typed header and all lines ordered by
+  line_number, explicitly eager-loaded through the repository. Listing and reading a complete
+  document are separate repository/application read operations.
+  The initial read repositories expose list_headers, count_headers, and get. Lists filter
+  by warehouse, allowed warehouse IDs, status, inclusive UTC-normalized date boundaries and
+  literal number substring, and order by document_date DESC, id DESC. Page size is 1–100,
+  default 50; offset is nonnegative. An explicitly empty allowed set matches no documents;
+  an absent set means no repository-level scope restriction. Application services must derive
+  the set from actor permissions and authorize the warehouse of a document read by UUID.
+  Missing UUIDs return None at the repository boundary. Reads restore persisted status,
+  UUIDs and UTC timestamps without changing business state or generating new audit dates.
+- Each line has its own stable UUID, a foreign key to its header, Product, positive quantity,
+  unit, and positive line number unique within that document. Capitalization lines additionally
+  have unit price and calculated amount; write-off lines have no manually entered price.
+  Each line also retains server-owned UTC created_at/updated_at. Save the complete document
+  through one application operation and one transaction, including its header and all line
+  additions/edits/removals. Do not expose independent header-save or line-save use cases.
+  Every actual header or line change updates the header's updated_at. Retain creation times
+  on edits and update timestamps only on changed lines; deleting a line does not modify
+  timestamps on remaining lines. Whole-document saving does not require deleting/reinserting
+  unchanged rows: preserve stable line UUIDs and timestamps and enforce all document invariants.
+  Repository save(document) flushes without committing; the application service owns the
+  transaction and must roll back on failure. Refresh and lock the persisted header before
+  checking DRAFT, then lock current lines in UUID order. Do not trust incoming status or
+  a previously loaded ORM snapshot. A missing header is inserted as DRAFT; saving POSTED
+  input is forbidden. Existing author and an assigned number cannot be changed. Reject reuse
+  of a line UUID owned by another document of the same type. New audit times are server-owned;
+  existing creation times and timestamps of unchanged rows are preserved, and a no-op save
+  does not change timestamps. Serialize writes under the header lock; client revision conflict
+  detection is not implemented in this slice.
+
+  To preserve immediate uniqueness during edits, stage renumbered lines at free positive
+  numbers; draft rows whose Product changes may be replaced with their original UUID and
+  creation time in the same transaction. This does not allow rewriting posted history.
+  Normalize stored dates to UTC seconds. Reject prices/quantities outside DECIMAL(24,9)
+  input range, overprecision, line numbers outside positive signed INT range, and document
+  numbers longer than 64 characters before writes. The computed amount has no input field.
+- Product repetition is allowed only with address-based warehouse storage. Address-based
+  document entry is deferred; the initial draft models have no location fields and reject
+  repeated Products. The application service rejects address-enabled warehouses
+  until location entry is supported.
+- Each concrete document type and its lines have separate tables. Do not introduce a common
+  document-header table for this slice. Shared Python base classes for header/line fields
+  and rules are allowed and do not imply shared database tables. When implementing
+  movements, design enforceable document/line reference registries as required by sections
+  6 and 8; UUID plus document type
+  and API aggregation alone do not enforce relational integrity.
+- This step supports DRAFT only, with empty lines allowed while composing the document.
+  No status-only posting endpoint is permitted. POSTED and stock changes must be introduced
+  together through the posting service.
+  For the later capitalization/write-off workflow, the editable document has two statuses,
+  DRAFT and POSTED, with explicit Save/Post/Unpost commands as defined in section 4.3.
+
+The first Python models use finite Decimal quantities/prices, require quantity > 0 and
+price >= 0, and expose amount as quantity multiplied by price. The initial SQLAlchemy schema
+stores quantity and price as DECIMAL(24, 9), consistent with existing quantity storage.
+Capitalization amount is a stored generated DECIMAL(48, 18) column (quantity * price), not
+an independently editable or currency-rounded amount. No price/cost columns exist on write-off
+lines. UUIDs are stored as String(36), following the existing schema. Timestamps use the
+existing UTC DateTime convention; MariaDB does not retain tzinfo, so repositories must
+normalize UTC on writes and restore timezone information on domain reads.
+
+Document numbers become nonnullable and unique within each concrete header table in migration
+20261019_0012. Capitalization uses STOCK_RECEIPT and write-off uses STOCK_WRITE_OFF numbering
+settings. The new capitalization rule initially copies INITIAL_RECEIPT formatting; the legacy
+rule remains unchanged for compatibility. The write-off rule starts with empty prefix,
+width 6; numbering is continuous with no annual reset. Currency rounding, optional price behavior and VAT treatment
+must be settled before monetary API/posting use cases; draft persistence retains the currently
+agreed required nonnegative price and unrounded amount. Those use cases reject out-of-range/overprecision
+quantities and prices before writing rather than rely on database rounding. A missing number
+on a new in-memory draft is resolved automatically on its first save. Capitalization is not
+an additional mandatory opening-balance document alongside INITIAL_RECEIPT.
+
+### 4.5 Draft application service
+
+DocumentsService implements create/update/get/list use cases for capitalization and write-off.
+It depends only on DocumentsUnitOfWork and typed domain/reference ports; SQLAlchemy and HTTP
+remain outside Application. Use separate create and update operations and existing permissions
+inventory.document.create, inventory.document.edit and inventory.read. Require an ACTIVE actor.
+GLOBAL grants allow all warehouses; WAREHOUSE grants allow only their warehouse; COMPANY
+scope is not implicitly global in this slice. List filters intersect actor scope, never widen it;
+apply identical scope filters to items and total. Read archived historical documents without
+revalidating current reference activity. Reads return headers only for lists and full lines by UUID.
+
+Editable commands contain UUID, document date, warehouse, comment and complete line inputs;
+write-off also contains reason. Server-owned author, status, auto_number, number and audit dates
+are absent. New authors come from authenticated CurrentUser; editing never replaces the original
+author. API integration must derive CurrentUser from authentication, not from payload fields.
+Update locks and refreshes the stored header before checking original warehouse access, DRAFT
+status and original document date. Authorize both the original and target warehouses. Missing
+updates fail rather than create a document. Reads/updates of absent UUIDs raise NotFoundError.
+Create-only repository operations are idempotent for an identical persisted draft by the same
+author and UUID (including line UUIDs), but reject different content; concurrent create retries
+cannot become edits or bypass edit permission. Existing low-level save remains the aggregate
+persistence primitive for authorized application use cases.
+
+Validate active warehouse, Product and Unit references on every save and active reason for
+write-off. Reject addressed-storage warehouses until location entry is implemented. Expiry-required
+Products require a BATCH warehouse. The initial service accepts only the Product's stock unit:
+section 11.9 alternative-unit conversion remains required for V1, but document columns preserving
+entered quantity/unit/coefficient/base quantity must be added in that separate slice before
+accepting alternative units. Never silently convert and discard entered values with the current
+schema. Stored prices/amounts remain unrounded draft inputs; currency, VAT and valuation snapshots
+belong to their later monetary/posting slice and do not change stock in this service.
+
+One unit-of-work context owns the request transaction (including prior authentication reads),
+commits the complete header/lines/number reservation, or rolls back on any failure, including
+read-back and commit errors. Return the persisted domain document with its assigned numbers only
+after successful commit. Do not nest this service inside another write use case. Resolve the typed
+date-lock/timezone policy once under compatible shared configuration/accounting locks, before
+the document lock. Check both old and new dates against the inclusive enterprise-local date lock;
+a date edit cannot move a locked document into an open period. Lock current reference rows in
+stable UUID order with shared locks, to prevent concurrent deactivation/policy changes until commit.
+Different document writers use compatible shared configuration locks, not a common exclusive
+save mutex. Draft saves do not establish structural posting locks or produce ledger/totals writes.
+Deadlocks/lock timeouts roll back and report a retryable conflict; retry the entire transaction.
+The HTTP adapter is defined in section 4.6. Period/posting engines remain subsequent slices; the draft UI is defined in section 4.7.
+
+### 4.6 Draft HTTP API
+
+Authenticated endpoints under /api/documents:
+
+| Collection | Create | List headers | Read full document | Replace draft |
+| --- | --- | --- | --- | --- |
+| stock-receipts | POST /stock-receipts | GET /stock-receipts | GET /stock-receipts/{id} | PUT /stock-receipts/{id} |
+| stock-write-offs | POST /stock-write-offs | GET /stock-write-offs | GET /stock-write-offs/{id} | PUT /stock-write-offs/{id} |
+
+POST returns 201 with the committed document, including an identical create retry. GET and
+PUT return 200. Full documents use {header, lines}; lists use {items, total} with header-only
+items. No DELETE, independent header/line save, posting, unposting or status-only write route
+is exposed. All routes obtain CurrentUser from the existing bearer-authentication dependency;
+warehouse-scoped permissions are enforced by DocumentsService, not a global-only route guard.
+
+POST header contains optional UUID id (generated when omitted), required document_date and
+warehouse_id, optional comment (default null), plus required reason_id for write-off. Lines
+default to an empty array while composing a new draft. Each line contains optional UUID id
+(generated when omitted), product_id, quantity, unit_id and line_number; receipt also requires
+price. The API constructs each line's document_id from its document, never from line input.
+PUT header has the same editable fields but no id: the URL owns document identity. PUT requires
+an explicit complete lines array, including [] to remove all lines. Omitted lines are rejected
+rather than silently deleting them. Reuse existing line UUIDs to preserve their identity and
+creation time. For identical POST retries after a lost response, the client must supply stable
+UUIDs for both document and lines in the original and repeated payload; generated IDs cannot
+be recovered from a lost response. Different content with an existing UUID conflicts.
+
+Unknown request fields are forbidden at document/header/line levels. Author, status,
+auto_number, number, computed amount, document_id and audit dates are read-only and rejected
+on write. Write-off lines reject price and amount. Quantity is positive, price is nonnegative;
+both must be finite, below 10^15 and exactly representable with at most 9 decimal places.
+line_number is a strict positive JSON integer up to signed INT maximum (booleans and floats
+are rejected). UUIDs and date/time syntax are validated at the boundary. Accept decimal strings
+to preserve precision; responses serialize Decimal quantity/price/amount as JSON strings.
+The existing UTC convention applies to timestamps; naive timestamps mean UTC.
+
+List query parameters: warehouse_id, status (DRAFT/POSTED), date_from, date_to, q (up to 255
+characters), limit (1..100, default 50), offset (nonnegative, default 0). Date bounds are inclusive
+UTC-normalized timestamps; a date-only upper bound means midnight, not an implicit end of day.
+Search is literal case/collation-dependent number substring, with SQL wildcard escaping.
+Warehouse access restrictions are derived on the server and applied equally to items and total.
+Clients cannot supply an authoritative allowed-warehouse scope. Responses preserve the stable
+ordering document_date DESC, id DESC, and line ordering line_number ASC.
+
+Errors use the existing exception handlers: 401 for unauthenticated requests, 403 for inactive
+actors or insufficient permission/scope, 404 for absent documents/references, 409 for conflicting
+identities or immutable posted documents, 422 for transport/domain validation, and 503 for
+database outages. Domain errors contain detail as a string; request validation uses FastAPI's
+field-error array. Failed creates/updates leave no partial header/line/issued-number changes.
+No database schema changes are needed for this adapter. Tests use only the isolated MariaDB
+*_test schema; production data is not created or altered by tests.
+
+### 4.7 Draft document UI
+
+Frontend document state uses a reusable `withDocumentData(config)` NgRx Signal Store feature
+composed with the shared `withRequestData`. It owns the loaded aggregate, editable draft, local
+line operations, save progress, errors and cancellation. Typed adapter callbacks and draft/request
+conversions configure a document type; a stateless HTTP wrapper alone does not fulfill this role.
+`DocumentsApiService` owns document HTTP transport; DocumentListStore uses `withRequestData`.
+References reuse the public master-data ProductsStore, UnitsStore, WarehousesStore and
+AdjustmentReasonsStore with their existing `withEntityData` / `loadAll()` lifecycle. No separate
+reference HTTP service, aggregate reference store or forkJoin loader is maintained by documents.
+Store instances are screen-scoped, so directory pagination cannot overwrite document options.
+Dependency UI states use `combineUIStates`; retries retain successful dependencies and reload
+only failed/unloaded stores.
+Route containers orchestrate stores, permissions and forms; focused presentation components own
+filters, tables, header fields and line entry through typed inputs/outputs. Containers and
+presentation components do not perform HTTP or duplicate request-state flags. All screens use
+`UIStateContainerComponent`; styles use Material/Tailwind or application-wide conventions.
+
+The warehouse application lazy-loads a dedicated documents feature library with separate
+`/documents/stock-receipts` and `/documents/stock-write-offs` lists and `new` / UUID editors.
+Stock capitalization covers opening balances and inventory-count surpluses; write-offs cover
+losses with a required reason. Supplier receipts and other planned document screens remain separate.
+
+Lists fetch headers only, filter by number substring, warehouse, status and inclusive date range,
+and paginate by the backend total. The agreed compact list is limited to 1152px and uses Material
+and Tailwind without component CSS. Search and status stay visible; warehouse/date filters expand
+on demand and reopen when restored from the URL. Search applies after a 300ms debounce; selection,
+date and clear actions apply immediately, resetting pagination. A reset action clears all filters.
+Table headers remain visible in the shared state container's empty template, distinguishing an
+initial empty directory from no filter matches. Pagination is hidden when total is zero, but
+remains available on an empty out-of-range page with earlier records. Filters and pagination are
+retained in URL query parameters.
+Calendar dates are interpreted in browser local time and converted to explicit UTC start/end
+boundaries; document timestamps are edited/displayed in browser local time. The backend remains
+authoritative for enterprise-local date locks and warehouse access.
+
+The form owns transient input. Stage one complete aggregate in the document store before saving;
+do not mirror each form event or update both form and store for a single row action. Fill row controls
+in one batch without intermediate events. The shared document feature encapsulates its request
+store and exposes document-aware retrieve, save and reset methods; reset clears both snapshot and draft.
+
+Editors load the complete document, save header and all rows together, and preserve document/line
+UUIDs across retries. PUT sends an explicit complete line array, including an empty array. Numbers,
+author, status and audit timestamps are read-only. POSTED documents and insufficient edit permissions
+produce a read-only form; draft saving never changes status or stock. No posting, unposting or
+independent line operations are exposed. Failed saves retain entered data; dirty navigation asks
+for confirmation. Reference errors can be retried without discarding the draft or hiding a loaded
+document; historical references have UUID fallbacks when labels cannot be fetched.
+
+Document editor breadcrumbs navigate to the Documents section and the current document list.
+Primary add/create actions retain text labels; other action buttons use icons with accessible
+names and tooltips. The agreed compact editor is limited to 1152px, with a short date/warehouse
+header and a status badge. Number assignment is explained in a tooltip rather than a permanent
+paragraph. Comment and audit details are collapsible; existing comments open initially. Header
+fields retain their labels under the compact theme. Table column headers name accessible inputs
+without repeated floating labels or per-row hints. Only validation errors add inline explanations;
+tooltips explain derived values. Unit symbols appear once. Receipt editors show an exact,
+unrounded total amount, including zero for an empty document; an invalid amount leaves the total
+unresolved. No currency formatting or monetary rounding is introduced in this slice.
+Populated editable fields expose clear buttons; clearing preserves document/line UUIDs and runs
+required-field validation. Clearing a Product also clears its derived unit. The shared UI state
+container handles loading, empty results, Retry, save progress and action errors with standard
+rendering. Reference failures do not hide or discard a readable document. Date-range validation remains on
+the filter form; correcting it clears the error without requiring URL navigation or a read retry.
+Quantity/price inputs accept a dot or comma decimal separator and normalize to a dot on API writes.
+Quantity/price inputs retain exact decimal strings, including normalization of exponent-form API
+Decimals. Displayed receipt amounts use exact decimal multiplication. Duplicate products are rejected;
+units come from the Product stock unit. Only active eligible references can be saved. Address-enabled
+warehouses are unavailable for this slice, and expiry-required products require BATCH tracking.
+Small warehouse, unit and reason dictionaries load all pages. Product selection uses the existing
+catalog search endpoint with at most 25 results and resolves saved selections by UUID. The reference
+cache retains only current search candidates plus selected products, including archived labels;
+archived products are unavailable for new selection. Reference endpoint permissions remain required for editing; server authorization is
+independent of UI checks. Frontend tests use mocked HTTP and never mutate the application database.
 
 ## 5. Initial document catalog
 
@@ -391,7 +686,7 @@ Implement posting as an application service with domain rules, not as controller
 
 The posting transaction must:
 
-1. Load and lock the document.
+1. Acquire the shared configuration/policy guard, then load and lock the document, before locking the document. Ordinary edits do not acquire the configuration guard.
 2. Verify that it is `DRAFT` and that the idempotency key has not already succeeded.
 3. Resolve effective typed inventory policy for each Product and Warehouse involved; transfers resolve both source and destination policies.
 4. Validate header, lines, positive quantities, units, warehouses, locations, permissions, stock dimensions, batch data, and the open accounting period.
@@ -535,7 +830,7 @@ Do not create additional Product/warehouse aggregate tables or Redis balance cac
 
 Within one database transaction:
 
-1. Lock/check the document, idempotency record, relevant structural policy locks, and open-period state.
+1. Acquire the shared configuration/policy guard before the document lock; then lock/check the document, idempotency record, relevant structural policy locks, and open-period state. Settings writes use the same configuration-first order; ordinary draft edits lock only their document.
 2. Resolve the typed policy snapshot and normalize the affected stock keys.
 3. Create missing total/guard rows safely under unique constraints, and lock affected rows in a deterministic order. Never use an unlocked missing-row read as a concurrency guard.
 4. Resolve/revalidate allocations, including aggregate demand across repeated lines; check expiry and available quantities. Cost accounting always prohibits negative stock; otherwise apply the explicit allowance.
@@ -739,7 +1034,49 @@ Expose enterprise-level `changes_locked_through: date?`, initially unset. Docume
 
 ### 11.6 Document numbering
 
-Configure automatic numbering separately for each document type: prefix, numeric width, and whether the sequence resets annually. Numbers must be unique within their defined type/enterprise/year scope and allocated safely under concurrent creation. Preserve assigned numbers; gaps are acceptable and numbers must not be reused after cancellation. Changing a numbering rule applies to future documents. Do not add a requirement for legally gapless numbering without a separately agreed jurisdiction-specific document requirement.
+Configure automatic numbering separately for each document type: prefix and numeric width.
+Numbering is continuous across all years and warehouses, with one MariaDB SEQUENCE per
+concrete document type. There is no annual reset or period setting. Capitalization uses
+stock_receipt_number_seq and write-off uses stock_write_off_number_seq, both NOCYCLE.
+
+Headers have two server-owned immutable fields: auto_number (positive BIGINT obtained from
+MariaDB) and number (the saved prefix plus the padded auto_number, for example ОПР-000001).
+Each field is unique within its concrete type. numeric_width is a minimum padding width,
+not an upper bound. The maximum is 10^18 - 1; exhaustion fails explicitly without cycling.
+The document date and enterprise timezone do not affect numbering. Settings changes apply
+only to future documents; existing numbers never change on edits, posting or reversal.
+
+Allocate at the first draft save and persist both numbers with the header, lines and durable
+issued_document_numbers reservation in one transaction. MariaDB sequence consumption is
+not rolled back: failed attempts, concurrent first-save retries and discarded caches may
+leave gaps. Gaps are acceptable and consumed values must not be reused. Never reconstruct
+allocation state from MAX(number), restart or recreate a used sequence in normal operations.
+Reservations survive deletion and protect historical full numbers and deleted UUID identities.
+Full-number collisions with legacy formats are skipped. Duplicate numbers are also rejected
+by unique constraints in headers and the registry. Different types may have equal numbers.
+
+Editing an existing document locks only that document and its lines and does not access
+numbering settings or consume sequence values. Creation takes a compatible shared configuration
+guard (settings writers take its exclusive counterpart), reads a fresh prefix/width snapshot,
+and uses the database sequence without an application counter lock. New creators can proceed
+concurrently while another document transaction remains open. For a get immediately after save,
+use current reads of that locked header and lines rather than an older REPEATABLE READ
+snapshot (a concurrent same-UUID winner may have committed after the initial existence probe).
+Ordinary read-only get/list operations remain unlocked. Concurrent first saves of the
+same UUID use an insert-on-duplicate-key no-op and the winning header; unused candidate
+numbers are allowed gaps. No missing-header SELECT FOR UPDATE gap lock is taken before insert.
+Input cannot assign either number for a new document; existing input may omit them for
+lost-response retries or provide unchanged values. Read the saved immutable domain object
+to retrieve generated values; save does not mutate the input.
+
+Migration 20261019_0012 is retained as historical schema evolution. Migration 20261019_0013
+replaces period counters with MariaDB sequences and removes reset_annually from settings,
+API and domain. It preserves all previously assigned display numbers and audit timestamps,
+assigns numeric identifiers to existing issued history in stable assigned_at/UUID order,
+backfills live headers and starts each sequence after its migrated identifiers. Existing display
+numbers are grandfathered rather than reformatted. One history table remains beyond the four
+document tables, plus two native sequence objects. Downgrade refuses to discard assigned
+history or consumed sequence state; empty unused sequences can be downgraded.
 
 ### 11.7 User preferences
 
@@ -808,6 +1145,15 @@ Use a single shared backend source for general settings and user profiles. Do no
 | Warehouses (warehouse card) | View and edit with permissions | View and edit with settings and warehouse management permissions |
 | Documents (general rules and numbering) | View and edit with permissions | View only |
 | My profile / user preferences | View/edit own profile | View/edit own profile |
+
+Route editors in catalog, settings, profile and documents require confirmation before discarding
+unsaved forms. Navigation is blocked during pending writes; successful saves mark forms pristine.
+
+Load and save Enterprise, Accounting, Negative stock and Document numbering independently in
+the frontend. Retry only the failed resource and preserve unsaved forms in other sections. Currency
+options reuse the existing CurrenciesStore/API; lookup failures affect that field, not unrelated
+settings. Accounting/negative-stock dependencies require successfully loaded values; failed or pending
+reads are never interpreted as disabled defaults. Backend checks remain authoritative.
 
 Group Enterprise, Accounting, and Documents under general settings in the admin application. Provide those sections in the warehouse application in read-only mode, with values and explanations but no save/edit actions. Configure warehouse policy on the individual warehouse card with settings and warehouse management permissions. Structural locks from section 11.10 still apply.
 

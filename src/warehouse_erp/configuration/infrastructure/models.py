@@ -177,7 +177,6 @@ class DocumentNumberingModel(RecordColumns, Base):
     document_type: Mapped[str] = mapped_column(String(32), nullable=False)
     prefix: Mapped[str] = mapped_column(Text, nullable=False)
     numeric_width: Mapped[int] = mapped_column(Integer, nullable=False)
-    reset_annually: Mapped[bool] = mapped_column(Boolean, nullable=False)
     __table_args__ = (UniqueConstraint("document_type", name="uq_numbering_document_type"),)
 
 

@@ -162,10 +162,27 @@ def test_enterprise_and_accounting_settings_persist_and_validate_references(clie
 
 def test_numbering_has_all_fixed_document_types_and_versioned_rules(client):
     rules = client.get("/api/settings/document-numbering").json()
-    assert len(rules) == 9
+    assert len(rules) == 11
+    assert all("reset_annually" not in rule for rule in rules)
+    assert (
+        client.patch(
+            "/api/settings/document-numbering/STOCK_RECEIPT",
+            json={"reset_annually": True},
+        ).status_code
+        == 422
+    )
+    assert {"STOCK_RECEIPT", "STOCK_WRITE_OFF"} <= {r["document_type"] for r in rules}
+    for kind in ["STOCK_RECEIPT", "STOCK_WRITE_OFF"]:
+        response = client.patch(
+            f"/api/settings/document-numbering/{kind}",
+            json={"prefix": "DOC-", "numeric_width": 3},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["document_type"] == kind
+        assert response.json()["prefix"] == "DOC-"
     updated = client.patch(
         "/api/settings/document-numbering/GOODS_RECEIPT",
-        json={"prefix": "GR-", "numeric_width": 8, "reset_annually": False},
+        json={"prefix": "GR-", "numeric_width": 8},
     )
     assert updated.status_code == 200, updated.text
     rules = client.get("/api/settings/document-numbering").json()

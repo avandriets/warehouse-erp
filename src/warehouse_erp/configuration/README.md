@@ -74,10 +74,20 @@ explicit overrides first. While cost accounting is enabled, negative-stock setti
 rejected and `/api/settings/inventory-defaults` resolves negative allowance to false.
 Both mutation paths coordinate through the same database guard row.
 
-Numbering has `prefix` (up to 32 characters), `numeric_width` (1–18, default 6), and
-`reset_annually` (default true). Document types are fixed system choices: INITIAL_RECEIPT,
+Numbering has `prefix` (up to 32 characters) and `numeric_width` (1–18, default 6).
+Sequences are continuous across years; there is no periodicity setting. Document types are fixed system choices: STOCK_RECEIPT,
+STOCK_WRITE_OFF, INITIAL_RECEIPT,
 GOODS_RECEIPT, GOODS_ISSUE, STOCK_TRANSFER, STOCK_ADJUSTMENT, INVENTORY_COUNT, INBOUND_ORDER,
 OUTBOUND_ORDER, PRICE_SETTING. Saving rules does not allocate actual document numbers.
+
+Draft saves allocate numbers for STOCK_RECEIPT and STOCK_WRITE_OFF in the documents module.
+Format is prefix + padded auto_number from a continuous MariaDB SEQUENCE per type. Width is a minimum, and settings affect only future numbers.
+Assigned numbers are immutable and never reused within their type, including after deletion.
+Migration `20261019_0012` copies INITIAL_RECEIPT formatting into the new STOCK_RECEIPT rule
+once, retaining the legacy rule. STOCK_WRITE_OFF starts with the standard empty-prefix defaults.
+New allocations take shared configuration locks; settings writes take exclusive locks.
+Editing saved documents does not access numbering settings. Migration `20261019_0013`
+removes annual reset and replaces period counters with native sequences.
 
 ## Reference directories
 
